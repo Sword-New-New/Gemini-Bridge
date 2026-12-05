@@ -258,6 +258,7 @@ class Permissions:
                     "denied",
                     "操作的范围或参数未通过检查。",
                     str(exc)[:800],
+                    session_path=session["path"] if session else None,
                 )
             raise
         with self.store.tx() as db:
@@ -270,7 +271,11 @@ class Permissions:
                 scope.mode(policy), scope, session["mode"] if session else None
             )
             if mode == "deny":
-                self.store.event(db, None, cid, scope.project, name, "denied", session_deny_reason or self._activity_summary(name, a, scope))
+                self.store.event(
+                    db, None, cid, scope.project, name, "denied",
+                    session_deny_reason or self._activity_summary(name, a, scope),
+                    session_path=session["path"] if session else None,
+                )
         if mode == "deny":
             raise PermissionError(session_deny_reason or "Connection lacks permission for this project action.")
         if mode == "ask":
@@ -303,6 +308,7 @@ class Permissions:
                     a,
                     snap_payload,
                     revision,
+                    session_path=fresh_sess["path"] if session else None,
                 )
                 notes = self.store.claim_notes(db, cid, name, time.time(), session["token"] if session else None)
             receipt = {"id": aid, "status": "pending", "next": "Call approval_status with this id."}
@@ -316,11 +322,17 @@ class Permissions:
             result = await self.execute(cid, name, a, scope, revision, session=session)
         except Exception as exc:
             with self.store.tx() as db:
-                self.store.event(db, None, cid, scope.project, name, "failed", str(exc)[:800])
+                self.store.event(
+                    db, None, cid, scope.project, name, "failed", str(exc)[:800],
+                    session_path=session["path"] if session else None,
+                )
             raise
         with self.store.tx() as db:
             state, log = self.describe(result)
-            self.store.event(db, None, cid, scope.project, name, state, self._activity_summary(name, a, scope), log)
+            self.store.event(
+                db, None, cid, scope.project, name, state, self._activity_summary(name, a, scope), log,
+                session_path=session["path"] if session else None,
+            )
         return result
 
     @staticmethod
@@ -344,8 +356,8 @@ class Permissions:
         return status, log[-1600:] if isinstance(log, str) else None
 
     def bind_job(self, stop, state):
-        call_id, approval_id, cid = executing_job.get()
-        self.store.bind_local_job(self.instance, call_id, approval_id, cid)
+        call_id, approval_id, cid, session_path = executing_job.get()
+        self.store.bind_local_job(self.instance, call_id, approval_id, cid, session_path=session_path)
         self.local_jobs[call_id] = (stop, state)
 
     async def monitor_jobs(self):
@@ -438,7 +450,7 @@ class Permissions:
             call_summary = self._call_summary(name, args, scope)
             call_id = self.store.start_tool_call(db, self.instance, scope.project, name, summary=call_summary)
 
-        token = executing_job.set((call_id, approval_id, cid))
+        token = executing_job.set((call_id, approval_id, cid, session["path"] if session else None))
         status = "failed"
         try:
             result = await self._invoke_tool(tool, cid, name, args, scope, revision, signature, session=session)

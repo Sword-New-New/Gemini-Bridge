@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import httpx
 
+from gemini_bridge import hooks
 from gemini_bridge.control_store import Problem, Store
 from gemini_bridge.native_host import dispatch
 from gemini_bridge.owner_auth import secret_connection_id
@@ -132,6 +133,8 @@ class ChatTicketTests(unittest.TestCase):
                     self.assertNotIn("token", sessions_by_path["/app/A"])
                     self.assertNotIn("sessionToken", sessions_by_path["/app/A"])
 
+                    # Configure delivery after startup so the test controls when it drains.
+                    (state / "hooks.json").write_text(json.dumps({"jsonl": {"enabled": True}}))
                     # 并发验证：A 读成功、A 写被拒；B 读成功、B 写成功
                     read_a, write_a, read_b, write_b = await asyncio.gather(
                         call_tool("read_file", path="readme.txt", session_token=token_a),
@@ -180,4 +183,21 @@ class ChatTicketTests(unittest.TestCase):
                     denied_b = await call_tool("write_file", path="b_denied.txt", content="no", session_token=token_b)
                     self.assertTrue(denied_b["isError"])
                     self.assertFalse((project / "b_denied.txt").exists())
+
+                    hooks.drain_once(state)
+                    serialized = (state / "hooks.jsonl").read_text(encoding="utf-8")
+                    self.assertNotIn(token_a, serialized)
+                    self.assertNotIn(token_b, serialized)
+                    events = [json.loads(line) for line in serialized.splitlines()]
+                    for aid, path in ((aid_a, "/app/A"), (aid_b, "/app/B")):
+                        self.assertEqual([
+                            (event["kind"], event["data"]["status"], event["data"]["session"])
+                            for event in events
+                            if event["data"]["approvalId"] == aid
+                        ], [("approval.created", "pending", path), ("approval.decided", "stale", path)])
+                    self.assertEqual({
+                        event["data"]["session"] for event in events
+                        if event["kind"] == "tool.finished" and event["data"]["action"] == "read_file"
+                        and event["data"]["status"] == "succeeded"
+                    }, {"/app/A", "/app/B"})
             asyncio.run(exercise())

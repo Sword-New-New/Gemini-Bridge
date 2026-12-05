@@ -4,6 +4,7 @@ import contextlib
 import hmac
 import logging
 import sys
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from starlette.responses import PlainTextResponse
 
 from .workspace_admin import WorkspaceAdmin
 from .settings import write_json
+from . import control_socket, hooks
 from .command_runtime import register_commands
 from .files import add_file_tools, make_download_handler, make_upload_handler
 from .git_tools import add_git_tools
@@ -190,13 +192,25 @@ def build_app(state, port, origin, *, power=False, plugins=None, nonce, auth_mod
                     logging.getLogger(__name__).exception("Periodic cleanup failed")
             await asyncio.sleep(300)
 
+    # Owner-supplied services are strictly opt-in: with no hooks.json nothing
+    # below changes behaviour, and the approval flow stays byte-for-byte the same.
+    control_stop = threading.Event()
+    # TODO(observability): log when hooks.json exists but fails validation; today
+    # the error is swallowed and the channels simply stay closed.
+    control_enabled = hooks.socket_enabled(state)
+
     @contextlib.asynccontextmanager
     async def lifespan(app):
         async with original_lifespan(app) as value, admin.listen():
             cleanup_task = asyncio.create_task(cleanup())
+            hooks.start(state, origin=origin)
+            if control_enabled:
+                control_socket.start(state, control_stop)
             try:
                 yield value
             finally:
+                control_stop.set()
+                hooks.stop()
                 cleanup_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await cleanup_task

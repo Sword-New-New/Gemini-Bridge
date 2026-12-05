@@ -7,6 +7,7 @@ import time
 import uuid
 from contextlib import closing, contextmanager
 
+from . import hooks
 from .command_policy import command_approval, command_prefix, valid_prefixes
 from .note_routing import NoteRouting, Problem, stamp
 
@@ -34,7 +35,7 @@ class Store(NoteRouting):
                 CREATE TABLE IF NOT EXISTS approvals(
                     id TEXT PRIMARY KEY, instance TEXT, cid TEXT, project TEXT, action TEXT,
                     targets TEXT, impact TEXT, diff TEXT, args TEXT, snapshot TEXT, revision INTEGER,
-                    created REAL, expires REAL, status TEXT, result TEXT);
+                    created REAL, expires REAL, status TEXT, result TEXT, session_path TEXT);
                 CREATE INDEX IF NOT EXISTS approvals_state ON approvals(instance,status);
                 CREATE TABLE IF NOT EXISTS owner_notes(
                     id TEXT PRIMARY KEY, cid TEXT NOT NULL, text TEXT NOT NULL, mode TEXT NOT NULL,
@@ -49,13 +50,20 @@ class Store(NoteRouting):
                     action TEXT NOT NULL, started REAL NOT NULL, summary TEXT, PRIMARY KEY(instance,id));
                 CREATE TABLE IF NOT EXISTS local_job_controls(
                     instance TEXT, id TEXT, approval_id TEXT, cid TEXT, requested INTEGER DEFAULT 0,
-                    finished REAL, outcome TEXT, PRIMARY KEY(instance,id));
+                    finished REAL, outcome TEXT, session_path TEXT, PRIMARY KEY(instance,id));
                 CREATE TABLE IF NOT EXISTS last_tool_calls(
                     instance TEXT PRIMARY KEY, id TEXT NOT NULL, project TEXT NOT NULL,
                     action TEXT NOT NULL, status TEXT NOT NULL, finished REAL NOT NULL, summary TEXT);
                 CREATE TABLE IF NOT EXISTS handles(
                     id TEXT, kind TEXT, cid TEXT, project TEXT, permission TEXT, target TEXT,
                     PRIMARY KEY(id,kind));
+                CREATE TABLE IF NOT EXISTS hook_outbox(
+                    seq INTEGER PRIMARY KEY AUTOINCREMENT, created REAL, kind TEXT,
+                    aid TEXT, cid TEXT, project TEXT, action TEXT, status TEXT,
+                    summary TEXT, log TEXT, attempts INTEGER DEFAULT 0,
+                    next_at REAL DEFAULT 0, delivered INTEGER DEFAULT 0, session_path TEXT);
+                CREATE INDEX IF NOT EXISTS hook_outbox_pending
+                    ON hook_outbox(delivered, next_at);
             """)
         with self.tx() as db:
             self.migrate_notes(db)
@@ -68,6 +76,10 @@ class Store(NoteRouting):
                 tcols = {row["name"] for row in db.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if "summary" not in tcols:
                     db.execute(f"ALTER TABLE {tbl} ADD COLUMN summary TEXT")
+            for table in ("approvals", "hook_outbox", "local_job_controls"):
+                columns = {row["name"] for row in db.execute(f"PRAGMA table_info({table})")}
+                if "session_path" not in columns:
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN session_path TEXT")
 
     @contextmanager
     def tx(self):
@@ -302,11 +314,15 @@ class Store(NoteRouting):
         ).fetchall():
             self.finish(db, row, "stale", "项目权限已更新，请重新发起请求。")
 
-    @staticmethod
-    def event(db, aid, cid, project, action, status, summary, log=None):
+    def event(self, db, aid, cid, project, action, status, summary, log=None, *, session_path=None):
         db.execute(
             "INSERT INTO activity(aid,cid,project,action,status,created,summary,log) VALUES (?,?,?,?,?,?,?,?)",
             (aid, cid, project, action, status, time.time(), summary, log),
+        )
+        # Same transaction as the audit row: either both are written or neither is.
+        hooks.record(
+            db, self.path.parent, aid, cid, project, action, status, summary, log,
+            session_path=session_path,
         )
 
     def finish(self, db, row, status, summary, result=None, log=None):
@@ -324,7 +340,8 @@ class Store(NoteRouting):
             self.finish(db, row, "expired", "审批已过期。")
 
     def enqueue(
-        self, db, instance, cid, project, action, targets, impact, diff, args, signature, revision
+        self, db, instance, cid, project, action, targets, impact, diff, args, signature, revision,
+        *, session_path=None,
     ):
         self.expire(db)
         if (
@@ -336,7 +353,9 @@ class Store(NoteRouting):
             raise Problem("queue_full", "审批队列已满。")
         aid, now = uuid.uuid4().hex, time.time()
         db.execute(
-            "INSERT INTO approvals VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+            """INSERT INTO approvals
+            (id,instance,cid,project,action,targets,impact,diff,args,snapshot,revision,
+             created,expires,status,session_path) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 aid,
                 instance,
@@ -352,6 +371,7 @@ class Store(NoteRouting):
                 now,
                 now + TTL,
                 "pending",
+                session_path,
             ),
         )
         self.event(db, aid, cid, project, action, "pending", impact)
@@ -404,7 +424,13 @@ class Store(NoteRouting):
             if decision in ("allow_all", "allow_similar"):
                 self.allow_all(db, row, instance, decision)
             elif state == "approved":
+                # Keep args/snapshot: run_approved() re-validates the policy against
+                # the stored snapshot before executing. finish() clears them later.
                 db.execute("UPDATE approvals SET status=? WHERE id=?", (state, aid))
+                self.event(
+                    db, aid, row["cid"], row["project"], row["action"], "approved",
+                    "已批准（仅本次）。",
+                )
             else:
                 self.finish(db, row, state, "请求已拒绝。" if state == "denied" else "请求已取消。")
             return self.item(db.execute(query, (aid,)).fetchone())
@@ -482,6 +508,12 @@ class Store(NoteRouting):
             db, aid, cid, project, "policy.save", "succeeded",
             f"已将 {', '.join(changed)} 设为允许，版本 {revision}。",
         )
+        # The approval itself must also be reported as decided, otherwise an
+        # external workbench keeps showing it as pending (review feedback 1).
+        self.event(
+            db, aid, cid, project, row["action"], "approved",
+            "已允许全部并更新项目策略。" if decision == "allow_all" else "已加入同类放行。",
+        )
         self.stale_approvals(db, cid, project, keep=aid)
 
     @staticmethod
@@ -493,10 +525,12 @@ class Store(NoteRouting):
         )
         return call_id
 
-    def bind_local_job(self, instance, call_id, approval_id, cid):
+    def bind_local_job(self, instance, call_id, approval_id, cid, *, session_path=None):
         with self.tx() as db:
-            db.execute("INSERT INTO local_job_controls(instance,id,approval_id,cid) VALUES (?,?,?,?)",
-                       (instance, call_id, approval_id, cid))
+            db.execute(
+                "INSERT INTO local_job_controls(instance,id,approval_id,cid,session_path) VALUES (?,?,?,?,?)",
+                (instance, call_id, approval_id, cid, session_path),
+            )
 
     def requested_stops(self, instance):
         with closing(sqlite3.connect(self.path)) as db:
@@ -538,15 +572,17 @@ class Store(NoteRouting):
             ).fetchone()
             if row is not None:
                 if background:
-                    job = db.execute("SELECT approval_id,cid FROM local_job_controls WHERE instance=? AND id=?",
-                                     (instance, call_id)).fetchone()
+                    job = db.execute(
+                        "SELECT approval_id,cid,session_path FROM local_job_controls WHERE instance=? AND id=?",
+                        (instance, call_id),
+                    ).fetchone()
                     if job:
                         if job["approval_id"] and status == "interrupted":
                             # The earlier success receipt only returned a background job ID.
                             db.execute("UPDATE approvals SET status=?,result=NULL WHERE id=? AND status='succeeded'",
                                        (status, job["approval_id"]))
                         self.event(db, job["approval_id"], job["cid"], row["project"], row["action"],
-                                   status, f"{row['action']} · {status}")
+                                   status, f"{row['action']} · {status}", session_path=job["session_path"])
                 db.execute("DELETE FROM active_tool_calls WHERE instance=? AND id=?", (instance, call_id))
                 db.execute("DELETE FROM local_job_controls WHERE instance=? AND id=? AND requested=0",
                            (instance, call_id))

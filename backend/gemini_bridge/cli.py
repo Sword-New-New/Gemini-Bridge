@@ -398,6 +398,14 @@ def main(argv=None):
     desktop = commands.add_parser("desktop", help="Launch the standalone desktop approval companion")
     desktop.add_argument("--no-tray", action="store_true", help="Close directly instead of minimizing to system tray")
     desktop.add_argument("--start-hidden", action="store_true", help="Start minimized in system tray")
+    hooks_cmd = commands.add_parser("hooks", help="Inspect or test outbound event hooks")
+    hooks_sub = hooks_cmd.add_subparsers(dest="hooks_command", required=True)
+    hooks_sub.add_parser("show", help="Show hook configuration and outbox counters")
+    hooks_sub.add_parser("test", help="Send one synthetic event to the configured webhook")
+    hooks_sub.add_parser("drain", help="Deliver pending outbox rows now")
+    ctl = commands.add_parser("ctl", help="Send one control-plane request to the local control socket")
+    ctl.add_argument("op", help="Native protocol op, for example approvals.list")
+    ctl.add_argument("--json", default="{}", help="JSON object with additional request fields")
     for name in ("serve", "tunnel", "app"):
         help_text = {
             "serve": "Serve MCP locally",
@@ -434,6 +442,21 @@ def main(argv=None):
     directory = state_dir()
     os.umask(0o077)
     try:
+        if args.command == "hooks":
+            from . import hooks as hook_module
+
+            if args.hooks_command == "show":
+                print(json.dumps(hook_module.status(directory), indent=2, ensure_ascii=False))
+            elif args.hooks_command == "test":
+                print(json.dumps(hook_module.ping(directory), indent=2, ensure_ascii=False))
+            else:
+                print(json.dumps(hook_module.drain_once(directory), indent=2, ensure_ascii=False))
+        elif args.command == "ctl":
+            from . import control_socket
+
+            extra = json.loads(args.json or "{}")
+            request = {"op": args.op, **extra}
+            print(json.dumps(control_socket.client_call(directory, request), indent=2, ensure_ascii=False))
         if args.command == "reply":
             from .control_store import Store
             from .native_host import health
