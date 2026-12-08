@@ -294,6 +294,7 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
         option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
         listener.setsockopt(socket.SOL_SOCKET, option, 1)
         bind_deadline = time.monotonic() + 3.0
+        explicit_port = args.port is not None or bool(os.environ.get("GEMINI_BRIDGE_PORT"))
         while True:
             try:
                 listener.bind(("127.0.0.1", port))
@@ -301,8 +302,14 @@ def run(directory, args, *, mode=None, on_ready=None, stop_event=None, external_
             except OSError as exc:
                 if getattr(exc, "winerror", None) != 10048 and getattr(exc, "errno", None) != 98:
                     raise
-                if (stop_event is not None and stop_event.is_set()) or time.monotonic() >= bind_deadline:
+                if stop_event is not None and stop_event.is_set():
                     raise
+                if time.monotonic() >= bind_deadline:
+                    if explicit_port:
+                        raise
+                    listener.bind(("127.0.0.1", 0))
+                    port = listener.getsockname()[1]
+                    break
                 time.sleep(0.2)
         listener.listen(128)
         tunnel = (
