@@ -731,5 +731,92 @@ class DesktopUiTests(unittest.TestCase):
             self.assertIsNone(ctrl._tunnel_proc)
 
 
+class PortFallbackTests(unittest.TestCase):
+    def _make_args(self, port=None):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(
+            command="serve",
+            mode="serve",
+            auth="oauth",
+            origin="https://example.com",
+            tunnel_token=None,
+            port=port,
+            no_plugins=True,
+            plugin=None,
+            enable_power=False,
+        )
+
+    def test_default_port_blocked_falls_back_to_ephemeral(self):
+        from gemini_bridge import cli
+
+        bound_ports = []
+        fake_sock = MagicMock()
+        fake_sock.__enter__.return_value = fake_sock
+        fake_sock.getsockname.return_value = ("127.0.0.1", 54321)
+
+        def fake_bind(addr):
+            bound_ports.append(addr[1])
+            if addr[1] != 0:
+                err = OSError(10013, "Permission denied")
+                err.winerror = 10013
+                raise err
+
+        fake_sock.bind.side_effect = fake_bind
+        fake_svc = MagicMock()
+        ready_info = []
+
+        def fake_on_ready(origin, service, mcp_path="/mcp", auth_mode="oauth"):
+            ready_info.append((origin, mcp_path))
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "GEMINI_BRIDGE_PORT"}, clear=True),
+            patch("gemini_bridge.cli.socket.socket", return_value=fake_sock),
+            patch("gemini_bridge.service.server", return_value=fake_svc) as mock_server,
+        ):
+            cli.run(Path(tmp), self._make_args(port=None), on_ready=fake_on_ready)
+            self.assertEqual(bound_ports, [47645, 0])
+            self.assertEqual(mock_server.call_args.args[1], 54321)
+            self.assertEqual(ready_info, [("https://example.com", "/mcp")])
+
+    def test_explicit_port_blocked_still_raises(self):
+        from gemini_bridge import cli
+
+        fake_sock = MagicMock()
+        fake_sock.__enter__.return_value = fake_sock
+        err = OSError(10013, "Permission denied")
+        err.winerror = 10013
+        fake_sock.bind.side_effect = err
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("gemini_bridge.cli.socket.socket", return_value=fake_sock),
+        ):
+            with self.assertRaises(OSError):
+                cli.run(Path(tmp), self._make_args(port=47645))
+
+    def test_external_tunnel_never_switches_port(self):
+        from gemini_bridge import cli
+
+        fake_sock = MagicMock()
+        fake_sock.__enter__.return_value = fake_sock
+        err = OSError(10013, "Permission denied")
+        err.winerror = 10013
+        fake_sock.bind.side_effect = err
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "GEMINI_BRIDGE_PORT"}, clear=True),
+            patch("gemini_bridge.cli.socket.socket", return_value=fake_sock),
+        ):
+            with self.assertRaises(OSError):
+                cli.run(
+                    Path(tmp),
+                    self._make_args(port=None),
+                    external_tunnel=("https://tunnel.example.com", MagicMock()),
+                )
+
+
 if __name__ == "__main__":
     unittest.main()

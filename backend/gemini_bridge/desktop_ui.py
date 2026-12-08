@@ -397,6 +397,23 @@ class ServiceController:
                         from .settings import port_number
 
                         resolved_port = port_number(prefs["port"])
+                        if prefs["port"] is None and not os.environ.get("GEMINI_BRIDGE_PORT"):
+                            import socket
+
+                            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                                opt = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+                                probe.setsockopt(socket.SOL_SOCKET, opt, 1)
+                                try:
+                                    probe.bind(("127.0.0.1", resolved_port))
+                                except OSError as exc:
+                                    if getattr(exc, "winerror", None) in (10013, 10048) or getattr(exc, "errno", None) == 98:
+                                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as eph:
+                                            eph.setsockopt(socket.SOL_SOCKET, opt, 1)
+                                            eph.bind(("127.0.0.1", 0))
+                                            resolved_port = eph.getsockname()[1]
+                                        args.port = resolved_port
+                                    else:
+                                        raise
                         token_val = prefs["tunnelToken"] or os.environ.get("GEMINI_BRIDGE_TUNNEL_TOKEN") or ""
                         origin_val = prefs["origin"] or os.environ.get("GEMINI_BRIDGE_ORIGIN") or ""
                         tkey = (resolved_port, token_val, origin_val if token_val else "")
