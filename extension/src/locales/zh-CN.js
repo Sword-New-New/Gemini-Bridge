@@ -174,6 +174,7 @@ export default Object.freeze({
   "action.suspend_pc": "待机 / 睡眠（影响整台电脑）",
   "action.power_status": "查询电源倒计时状态",
   "action.cancel_power_request": "取消电源操作请求",
+  "action.list_windows": "列出 Windows 窗口",
   "action.window_screenshot": "截取 Windows 窗口",
   "action.approval_status": "查询审批进度",
   "action.cancel_approval": "取消待审批请求",

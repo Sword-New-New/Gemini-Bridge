@@ -17,7 +17,7 @@ from gemini_bridge.owner_auth import OwnerAuth
 from gemini_bridge.permission_engine import Permissions, ProtectedMCP
 from gemini_bridge.plugins import PluginContext
 from gemini_bridge.project_registry import Projects
-from gemini_bridge.window_screenshot import DOWNLOAD_TTL, register_window_screenshot
+from gemini_bridge.window_screenshot import DOWNLOAD_TTL, enumerate_windows, register_window_screenshot
 
 
 class Owner(OwnerAuth):
@@ -54,6 +54,7 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.owner = owner
         self.projects = projects
         self.state = state
+        self.revision = 0
         self.identity = (42, 10, 20, "TestWindow")
         module = "gemini_bridge.window_screenshot"
         self.find_window = self.enterContext(patch(f"{module}.find_window", return_value=self.identity))
@@ -65,7 +66,8 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
     def set_read_policy(self, mode):
         policy = dict.fromkeys(KEYS, "deny")
         policy.update(connectionId=self.cid, read=mode, tasks={}, plugins={})
-        self.engine.store.save("demo", policy, 0, self.projects.config["projects"], set())
+        self.engine.store.save("demo", policy, self.revision, self.projects.config["projects"], set())
+        self.revision += 1
 
     async def request(self, **options):
         self.set_read_policy("ask")
@@ -180,3 +182,105 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(str(expired_file), rows)
         self.assertIn(str(fresh_file), rows)
         self.assertIn(result.structuredContent["screenshot_path"], rows)
+
+    async def test_list_windows_reuses_read_policy_and_approval(self):
+        sample = {
+            "windows": [
+                {"title": "Editor - main.py", "process_name": "Code.exe", "width": 1280, "height": 800, "unique_title": True},
+            ],
+            "total": 1,
+            "truncated": False,
+        }
+        with patch("gemini_bridge.window_screenshot.enumerate_windows", return_value=sample) as enum_mock:
+            self.set_read_policy("deny")
+            with self.assertRaises(PermissionError):
+                await self.engine.call(self.cid, "list_windows", {"query": "Editor"})
+            enum_mock.assert_not_called()
+
+            self.set_read_policy("ask")
+            pending = await self.engine.call(self.cid, "list_windows", {"query": "Editor", "limit": 10})
+            self.assertEqual(pending.structuredContent["status"], "pending")
+            enum_mock.assert_not_called()
+            card, = self.engine.store.approvals()["items"]
+            self.assertIn("List visible Windows top-level window titles", card["impact"])
+
+            approval_id = pending.structuredContent["id"]
+            self.engine.store.decide(approval_id, "allow_once", instance=Owner.issuer)
+            with self.engine.store.tx() as db:
+                row = db.execute("SELECT * FROM approvals WHERE id=?", (approval_id,)).fetchone()
+            await self.engine.run_approved(row)
+            status = await self.engine.call(self.cid, "approval_status", {"id": approval_id})
+            self.assertEqual(status.structuredContent["status"], "succeeded")
+            self.assertEqual(status.structuredContent["result"], sample)
+            enum_mock.assert_called_once_with(query="Editor", limit=10)
+
+            enum_mock.reset_mock()
+            self.set_read_policy("allow")
+            direct = await self.engine.call(self.cid, "list_windows", {})
+            self.assertEqual(direct.structuredContent, sample)
+            enum_mock.assert_called_once_with(query=None, limit=40)
+
+    def test_enumerate_windows_filters_marks_duplicates_and_hides_paths(self):
+        fake_windows = [
+            (1, "Notes", (0, 0, 800, 600), 101, "notepad.exe", True),
+            (2, "Notes", (10, 10, 810, 610), 102, "notepad.exe", True),
+            (3, "Gemini Bridge", (0, 0, 1024, 768), 103, "msedge.exe", True),
+            (4, "   ", (0, 0, 400, 300), 104, "empty.exe", True),
+            (5, "Hidden", (0, 0, 400, 300), 105, "hidden.exe", False),
+            (6, "ZeroSized", (10, 10, 10, 10), 106, "zero.exe", True),
+            (7, "Bad\nTitle", (0, 0, 400, 300), 107, "bad.exe", True),
+        ]
+        by_hwnd = {item[0]: item for item in fake_windows}
+
+        class FakeWin32Gui:
+            @staticmethod
+            def EnumWindows(callback, _):
+                for item in fake_windows:
+                    callback(item[0], None)
+
+            @staticmethod
+            def GetWindowText(hwnd):
+                return by_hwnd[hwnd][1]
+
+            @staticmethod
+            def GetWindowRect(hwnd):
+                return by_hwnd[hwnd][2]
+
+        class FakeWin32Process:
+            @staticmethod
+            def GetWindowThreadProcessId(hwnd):
+                return (1, by_hwnd[hwnd][3])
+
+        class FakePyWinTypes:
+            error = OSError
+
+        pid_names = {item[3]: item[4] for item in fake_windows}
+        with (
+            patch.dict("sys.modules", {
+                "win32gui": FakeWin32Gui,
+                "win32process": FakeWin32Process,
+                "pywintypes": FakePyWinTypes,
+            }),
+            patch("gemini_bridge.window_screenshot._is_visible_top_level_window",
+                  side_effect=lambda hwnd: by_hwnd[hwnd][5]),
+            patch("gemini_bridge.window_screenshot._process_basename",
+                  side_effect=lambda pid: pid_names.get(pid)),
+        ):
+            all_res = enumerate_windows()
+            self.assertEqual(all_res["total"], 3)
+            self.assertFalse(all_res["truncated"])
+            self.assertEqual([w["title"] for w in all_res["windows"]], ["Notes", "Notes", "Gemini Bridge"])
+            self.assertEqual([w["unique_title"] for w in all_res["windows"]], [False, False, True])
+            for w in all_res["windows"]:
+                self.assertEqual(set(w.keys()), {"title", "process_name", "width", "height", "unique_title"})
+
+            by_proc = enumerate_windows(query="msedge")
+            self.assertEqual(by_proc["total"], 1)
+            self.assertEqual(by_proc["windows"][0]["title"], "Gemini Bridge")
+            self.assertTrue(by_proc["windows"][0]["unique_title"])
+
+            limited = enumerate_windows(query="notes", limit=1)
+            self.assertEqual(limited["total"], 2)
+            self.assertTrue(limited["truncated"])
+            self.assertEqual(len(limited["windows"]), 1)
+            self.assertFalse(limited["windows"][0]["unique_title"])

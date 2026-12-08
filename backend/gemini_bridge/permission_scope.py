@@ -119,12 +119,12 @@ def tree_stamp(folder):
     return h.hexdigest()
 
 
-def batch_edit_diff(action, args, paths, signature, *, lang=None):
+def batch_edit_diff(action, args, paths, signature, *, lang=None, allow_hints=False):
     names = [item["path"] for item in args["files"]]
     parts = [t("approval.diff.file_list", lang=lang, names=", ".join(names)) + "\n"]
     if action == "patch_project_files":
         files = [PatchFile(**item) for item in args["files"]]
-        for plan, name in zip(plan_patches(paths, files, args["dry_run"]), names):
+        for plan, name in zip(plan_patches(paths, files, args["dry_run"], include_hints=allow_hints), names):
             parts.append(unified(plan.before, plan.after, name))
     else:
         for path, item, (_, stamp) in zip(paths, args["files"], signature):
@@ -141,13 +141,13 @@ def batch_edit_diff(action, args, paths, signature, *, lang=None):
     return diff if len(diff) <= 4800 else diff[:4800 - len(marker)] + marker
 
 
-def preview(action, args, scope, *, lang=None):
+def preview(action, args, scope, *, lang=None, allow_hints=False):
     if scope.window_identity is not None:
         return list(scope.window_identity), None
     paths = [Path(p) for p in scope.targets]
     signature = [[str(p), file_stamp(p)] for p in paths]
     if action in BATCH_EDIT_TOOLS:
-        return signature, batch_edit_diff(action, args, paths, signature, lang=lang)
+        return signature, batch_edit_diff(action, args, paths, signature, lang=lang, allow_hints=allow_hints)
     for p, entry in zip(paths, signature):
         if p.is_dir() and action not in POWER and action != "run_command":
             entry.append(tree_stamp(p))
@@ -163,8 +163,14 @@ def preview(action, args, scope, *, lang=None):
     if action == "apply_patch":
         sha, before = read_text(paths[0])
         if sha != args["expected_sha256"]:
+            if allow_hints:
+                raise ValueError(t("approval.diff.stale_sha_current", lang=lang, sha256=sha))
             raise ValueError(t("approval.diff.stale_sha", lang=lang))
-        diff = unified(before, make_edit(before, [Edit(**e) for e in args["edits"]]), str(paths[0]))
+        diff = unified(
+            before,
+            make_edit(before, [Edit(**e) for e in args["edits"]], include_hints=allow_hints),
+            str(paths[0]),
+        )
     elif action == "write_file" and args["encoding"] == "utf8":
         if len(args["content"]) <= 96000 and (
             not paths[0].exists() or (paths[0].is_file() and paths[0].stat().st_size <= 96000)

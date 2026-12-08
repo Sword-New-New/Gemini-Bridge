@@ -63,6 +63,7 @@ class DiscoveryMetadataTests(unittest.TestCase):
 
             tools = asyncio.run(verify_protocol())
             self.assertEqual("window_screenshot" in tools, sys.platform == "win32")
+            self.assertEqual("list_windows" in tools, sys.platform == "win32")
             expected_keywords = {
                 "file_access_scope": ("本地代码", "本机项目目录", "云端工作区"),
                 "list_directory": ("列出本机目录", "local directory"),
@@ -86,10 +87,12 @@ class DiscoveryMetadataTests(unittest.TestCase):
 
     def test_windows_screenshot_instructions_are_win32_only(self):
         win_text = server_instructions("win32")
+        self.assertIn("list_windows", win_text)
         self.assertIn("window_screenshot", win_text)
         self.assertIn("pass its screenshot_path directly to read_image", win_text)
         for non_win in ("linux", "darwin"):
             other_text = server_instructions(non_win)
+            self.assertNotIn("list_windows", other_text)
             self.assertNotIn("window_screenshot", other_text)
             self.assertIn("file_access_scope", other_text)
 

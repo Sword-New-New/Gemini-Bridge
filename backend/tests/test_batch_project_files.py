@@ -207,3 +207,100 @@ class BatchProjectFileTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.approve(write["id"]))["status"], "stale")
         self.assertEqual((self.a.read_bytes(), self.b.read_bytes()),
                          (b"old a\n", b"changed after approval was queued\n"))
+
+    async def test_patch_trailing_whitespace_fallback_and_safety(self):
+        self.policy()
+        target = self.checkout / "ws.py"
+        original = "def demo():   \n    \n    return 1\t\n"
+        target.write_bytes(original.encode("utf-8"))
+        # Tolerates trailing spaces/tabs on lines and blank lines when unique
+        res = await self.call(
+            "apply_patch",
+            path="ws.py",
+            expected_sha256=sha(original),
+            edits=[{"old_text": "def demo():\n\n    return 1", "new_text": "def demo():\n    return 2"}],
+        )
+        self.assertTrue(res["written"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "def demo():\n    return 2\n")
+
+        # Ambiguous trailing-whitespace match is rejected with matching line numbers
+        dup = self.checkout / "dup.txt"
+        dup_text = "alpha   \nbeta\nalpha\t\nbeta\n"
+        dup.write_bytes(dup_text.encode("utf-8"))
+        with self.assertRaisesRegex(ToolError, r"ambiguous \(matches lines 1, 3\)"):
+            await self.call(
+                "apply_patch",
+                path="dup.txt",
+                expected_sha256=sha(dup_text),
+                edits=[{"old_text": "alpha\nbeta", "new_text": "ALPHA\nBETA"}],
+            )
+
+        # Mid-line extra spaces do NOT falsely trigger trailing-whitespace fallback
+        mid = self.checkout / "mid.txt"
+        mid_text = "foo bar\n"
+        mid.write_bytes(mid_text.encode("utf-8"))
+        with self.assertRaisesRegex(ToolError, r"old_text does not match"):
+            await self.call(
+                "apply_patch",
+                path="mid.txt",
+                expected_sha256=sha(mid_text),
+                edits=[{"old_text": "foo  ", "new_text": "baz "}],
+            )
+
+    async def test_patch_error_hints_respect_read_permission_boundary(self):
+        src = self.checkout / "code.py"
+        content = "line1 = 1\ndef compute(value):\n    return value + 1\nline4 = 4\n"
+        src.write_bytes(content.encode("utf-8"))
+        current_sha = sha(content)
+
+        # With read="allow", write="ask": stale sha256 and mismatch diagnostics are returned
+        self.policy(read="allow", write="ask")
+        with self.assertRaisesRegex(ValueError, current_sha):
+            await self.call(
+                "apply_patch",
+                path="code.py",
+                expected_sha256=sha("stale"),
+                edits=[{"old_text": "line1 = 1", "new_text": "line1 = 2"}],
+            )
+        with self.assertRaisesRegex(ValueError, r"Closest lines \(L2-L3\):"):
+            await self.call(
+                "apply_patch",
+                path="code.py",
+                expected_sha256=current_sha,
+                edits=[{"old_text": "def compute(value):\n    return value + 99", "new_text": "pass"}],
+            )
+        with self.assertRaisesRegex(ValueError, r"Found match at line\(s\) 2 instead of start_line 4"):
+            await self.call(
+                "apply_patch",
+                path="code.py",
+                expected_sha256=current_sha,
+                edits=[{"old_text": "def compute(value):", "new_text": "def compute(x):", "start_line": 4}],
+            )
+
+        # With read="ask", write="ask": preview must NOT leak current sha256 or file snippets
+        self.policy(read="ask", write="ask")
+        with self.assertRaises(ValueError) as stale_err:
+            await self.call(
+                "apply_patch",
+                path="code.py",
+                expected_sha256=sha("stale"),
+                edits=[{"old_text": "line1 = 1", "new_text": "line1 = 2"}],
+            )
+        self.assertNotIn(current_sha, str(stale_err.exception))
+
+        with self.assertRaises(ValueError) as mismatch_err:
+            await self.call(
+                "apply_patch",
+                path="code.py",
+                expected_sha256=current_sha,
+                edits=[{"old_text": "def compute(value):\n    return value + 99", "new_text": "pass"}],
+            )
+        self.assertNotIn("Closest lines", str(mismatch_err.exception))
+        self.assertNotIn("return value + 1", str(mismatch_err.exception))
+
+        with self.assertRaises(ValueError) as batch_err:
+            await self.call(
+                "patch_project_files",
+                files=[edit("code.py", "def compute(value):\n    return value + 99", "pass", expected=sha("stale"))],
+            )
+        self.assertNotIn(current_sha, str(batch_err.exception))

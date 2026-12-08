@@ -305,7 +305,10 @@ class Permissions:
         if mode == "ask":
             if len(json.dumps(a)) > 4 * 1024 * 1024:
                 raise ValueError(t("permission.approval_too_large", lang=lang))
-            signature, diff = await asyncio.to_thread(preview, name, a, scope, lang=lang)
+            allow_hints = policy.get("read") == "allow"
+            signature, diff = await asyncio.to_thread(
+                preview, name, a, scope, lang=lang, allow_hints=allow_hints
+            )
             with self.store.tx() as db:
                 if self.store.policy(db, cid, scope.project)[0] != revision:
                     raise PermissionError(t("permission.policy_changed_retry", lang=lang))
@@ -456,7 +459,7 @@ class Permissions:
             text = " ".join([sub, *extra]).strip()
             if text:
                 return text[:96]
-        if name == "search_files":
+        if name in ("search_files", "list_windows"):
             q = str((args or {}).get("query") or "").strip()
             if q:
                 return q[:96]

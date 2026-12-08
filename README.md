@@ -151,7 +151,7 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory extension/src
 
 ## Windows Window Screenshots
 
-On an interactive Windows desktop, `window_screenshot` captures a single unique, visible, non-minimized top-level window by exact title in an isolated subprocess (8s timeout with one retry). Captures reuse the selected project's `read` permission, protect against window swaps via `window_identity`, and return a `screenshot_path` plus a 15-minute connection-scoped download ticket that can be passed directly to `read_image` without copying files into your project. Some protected or hardware-accelerated windows may not render.
+On an interactive Windows desktop, `list_windows` enumerates visible, non-minimized top-level windows (title, process basename, dimensions, and `unique_title`) using the selected project's `read` permission, and `window_screenshot` captures a single unique window by exact title in an isolated subprocess (8s timeout with one retry). Captures also reuse the selected project's `read` permission, protect against window swaps via `window_identity`, and return a `screenshot_path` plus a 15-minute connection-scoped download ticket that can be passed directly to `read_image` without copying files into your project. Some protected or hardware-accelerated windows may not render.
 
 ## Optional Plugins (Web Preview / Godot)
 

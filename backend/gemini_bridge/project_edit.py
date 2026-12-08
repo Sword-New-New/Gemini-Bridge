@@ -100,24 +100,142 @@ def lines_at(path, start, count):
             "text": "".join(page), "next_line": following if following <= len(lines) else None}
 
 
-def make_edit(original, edits):
+def _trailing_ws_pattern(needle):
+    if not needle.strip():
+        return None
+    parts = needle.split("\n")
+    pieces = []
+    for idx, part in enumerate(parts):
+        trimmed = part.rstrip(" \t")
+        if idx < len(parts) - 1:
+            pieces.append(re.escape(trimmed) + r"[ \t]*\r?\n")
+        elif trimmed:
+            # Only tolerate trailing horizontal whitespace on the last line at a line boundary.
+            pieces.append(re.escape(trimmed) + r"[ \t]*(?=\r?\n|$)")
+        elif part:
+            pieces.append(r"[ \t]*(?=\r?\n|$)")
+    return re.compile("".join(pieces))
+
+
+def _match_line_numbers(pattern, original, offsets, beg=0, end=None, *, limit=5):
+    found = []
+    pos = beg
+    while len(found) < limit:
+        hit = pattern.search(original, pos)
+        if not hit or (end is not None and hit.start() >= end):
+            break
+        line_no = bisect.bisect_right(offsets, hit.start())
+        if not found or found[-1] != line_no:
+            found.append(line_no)
+        pos = hit.start() + 1
+    return found
+
+
+def _format_line_snippet(lines, start_idx, end_idx, *, max_lines=6, max_chars=400):
+    end_idx = min(len(lines), start_idx + max_lines, end_idx)
+    rendered = []
+    total = 0
+    for idx in range(start_idx, end_idx):
+        text = lines[idx].rstrip("\r\n")
+        if len(text) > 120:
+            text = text[:117] + "..."
+        row = f"  {idx + 1} | {text}"
+        if rendered and total + len(row) + 1 > max_chars:
+            break
+        rendered.append(row)
+        total += len(row) + 1
+    if not rendered:
+        return ""
+    first_no = start_idx + 1
+    last_no = start_idx + len(rendered)
+    span = f"L{first_no}" if first_no == last_no else f"L{first_no}-L{last_no}"
+    return f" Closest lines ({span}):\n" + "\n".join(rendered)
+
+
+def _closest_lines_hint(original, offsets, needle, exact_pattern, fallback_pattern, start_line=None):
+    if start_line is not None:
+        other = _match_line_numbers(exact_pattern, original, offsets)
+        if not other and fallback_pattern is not None:
+            other = _match_line_numbers(fallback_pattern, original, offsets)
+        if other:
+            locs = ", ".join(str(n) for n in other)
+            return f" Found match at line(s) {locs} instead of start_line {start_line}."
+    lines = re.findall(r"[^\n]*\n|[^\n]+$", original)
+    if not lines:
+        return ""
+    needle_lines = needle.splitlines() or [needle]
+    win = max(1, min(len(needle_lines), 12))
+    if start_line is not None:
+        lo = max(0, start_line - 1 - 40)
+        hi = min(len(lines), start_line - 1 + 40 + win)
+    else:
+        lo = 0
+        hi = min(len(lines), 2000)
+    norm_needle = "\n".join(line.strip() for line in needle_lines[:win])
+    if norm_needle and lo < hi:
+        norm_lines = [line.strip() for line in lines[lo:hi]]
+        best_score = 0.0
+        best_offset = 0
+        window_count = max(1, len(norm_lines) - win + 1)
+        for offset in range(window_count):
+            candidate = "\n".join(norm_lines[offset:offset + win])
+            matcher = difflib.SequenceMatcher(None, norm_needle, candidate)
+            if matcher.quick_ratio() <= best_score:
+                continue
+            score = matcher.ratio()
+            if score > best_score:
+                best_score = score
+                best_offset = offset
+        if best_score >= 0.45:
+            return _format_line_snippet(lines, lo + best_offset, lo + best_offset + win)
+    if start_line is not None and 1 <= start_line <= len(lines):
+        return _format_line_snippet(lines, start_line - 1, start_line - 1 + win)
+    return ""
+
+
+def make_edit(original, edits, *, include_hints=True):
     offsets = [0] + [m.end() for m in re.finditer("\n", original)]
     spans = []
     for i, edit in enumerate(edits, 1):
         needle = edit.old_text.replace("\r\n", "\n")
         pattern = re.compile(r"\r?\n".join(re.escape(s) for s in needle.split("\n")))
+        fallback = None
         beg, end = 0, len(original)
         if edit.start_line is not None:
             if edit.start_line > len(offsets):
                 raise ValueError(f"Edit {i}: start_line outside document.")
             beg = offsets[edit.start_line - 1]
             end = offsets[edit.start_line] if edit.start_line < len(offsets) else len(original)
+        active_pattern = pattern
         match = pattern.search(original, beg)
         if not match or (edit.start_line is not None and match.start() >= end):
-            raise ValueError(f"Edit {i}: old_text does not match; read_lines again.")
-        second = pattern.search(original, match.start() + 1)
+            fallback = _trailing_ws_pattern(needle)
+            if fallback is not None:
+                fb_match = fallback.search(original, beg)
+                if fb_match and (edit.start_line is None or fb_match.start() < end):
+                    active_pattern = fallback
+                    match = fb_match
+        if not match or (edit.start_line is not None and match.start() >= end):
+            hint = (
+                _closest_lines_hint(original, offsets, needle, pattern, fallback, edit.start_line)
+                if include_hints else ""
+            )
+            raise ValueError(f"Edit {i}: old_text does not match; read_lines again.{hint}")
+        second = active_pattern.search(original, match.start() + 1)
         if second and (edit.start_line is None or second.start() < end):
-            raise ValueError(f"Edit {i}: old_text is ambiguous; include context or a start_line.")
+            if include_hints:
+                line_nums = _match_line_numbers(
+                    active_pattern, original, offsets, beg, end if edit.start_line is not None else None
+                )
+                if len(line_nums) == 1:
+                    locs = f" (multiple matches on line {line_nums[0]})"
+                elif line_nums:
+                    locs = f" (matches lines {', '.join(str(n) for n in line_nums)})"
+                else:
+                    locs = ""
+            else:
+                locs = ""
+            raise ValueError(f"Edit {i}: old_text is ambiguous{locs}; include context or a start_line.")
         # Preserve the local newline convention even when the client supplied LF.
         line_idx = bisect.bisect_right(offsets, match.start()) - 1
         nearby = original[offsets[line_idx]:offsets[line_idx+1]] if line_idx+1 < len(offsets) else original
@@ -180,14 +298,16 @@ class PlannedPatch:
     mode: int | None
 
 
-def plan_patches(paths, files, dry_run):
+def plan_patches(paths, files, dry_run, *, include_hints=True):
     plans, errors = [], []
     for path, item in zip(paths, files):
         try:
             sha, before = read_text(path)
             if sha != item.expected_sha256:
-                raise ValueError(f"Stale sha256. Current sha256={sha}; re-read before editing.")
-            after = make_edit(before, item.edits)
+                if include_hints:
+                    raise ValueError(f"Stale sha256. Current sha256={sha}; re-read before editing.")
+                raise ValueError("Stale sha256; re-read before editing.")
+            after = make_edit(before, item.edits, include_hints=include_hints)
             data = after.encode("utf-8")
             if len(data) > MAX_FILE:
                 raise ValueError("Result would exceed the 8 MiB project text limit.")

@@ -200,6 +200,7 @@ const CORE_ACTION_LABELS = {
   suspend_pc: "待机 / 睡眠（影响整台电脑）",
   power_status: "查询电源倒计时状态",
   cancel_power_request: "取消电源操作请求",
+  list_windows: "列出 Windows 窗口",
   window_screenshot: "截取 Windows 窗口",
   approval_status: "查询审批进度",
   cancel_approval: "取消待审批请求",

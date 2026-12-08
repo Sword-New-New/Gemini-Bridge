@@ -19,28 +19,113 @@ from pydantic import Field
 from .i18n import load_ui_lang_pref, resolve_lang, t
 
 WINDOW_SCREENSHOT = "window_screenshot"
+LIST_WINDOWS = "list_windows"
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
 DOWNLOAD_TTL = 900
 CAPTURE_TIMEOUT = 8
+MAX_WINDOW_DIMENSION = 8192
+MAX_WINDOW_PIXELS = 36_000_000
+_VALID_TITLE_RE = re.compile(r"^[^\x00-\x1f\x7f]+$")
+
+
+def _is_visible_top_level_window(hwnd):
+    import win32gui
+
+    get_shell_window = ctypes.windll.user32.GetShellWindow
+    get_shell_window.restype = wintypes.HWND
+    if (hwnd in (win32gui.GetDesktopWindow(), get_shell_window())
+            or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)):
+        return False
+    cloaked = wintypes.DWORD()
+    get_attribute = ctypes.windll.dwmapi.DwmGetWindowAttribute
+    get_attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+    if get_attribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+        return False
+    return True
+
+
+def _process_basename(pid):
+    if not pid:
+        return None
+    kernel32 = ctypes.windll.kernel32
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    open_process.restype = wintypes.HANDLE
+    query_name = kernel32.QueryFullProcessImageNameW
+    query_name.argtypes = (wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD))
+    query_name.restype = wintypes.BOOL
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    close_handle.restype = wintypes.BOOL
+    handle = open_process(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return None
+    try:
+        size = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if not query_name(handle, 0, buf, ctypes.byref(size)):
+            return None
+        return Path(buf.value).name or None
+    finally:
+        close_handle(handle)
 
 
 def _window_identity(hwnd, title):
     import win32gui
     import win32process
 
-    get_shell_window = ctypes.windll.user32.GetShellWindow
-    get_shell_window.restype = wintypes.HWND
-    if (hwnd in (win32gui.GetDesktopWindow(), get_shell_window())
-            or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd)
-            or win32gui.GetWindowText(hwnd) != title):
-        return None
-    cloaked = wintypes.DWORD()
-    get_attribute = ctypes.windll.dwmapi.DwmGetWindowAttribute
-    get_attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
-    if get_attribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+    if not _is_visible_top_level_window(hwnd) or win32gui.GetWindowText(hwnd) != title:
         return None
     thread_id, pid = win32process.GetWindowThreadProcessId(hwnd)
     return hwnd, thread_id, pid, win32gui.GetClassName(hwnd)
+
+
+def enumerate_windows(*, query=None, limit=40):
+    import pywintypes
+    import win32gui
+    import win32process
+
+    discovered = []
+
+    def visit(hwnd, _):
+        try:
+            if not _is_visible_top_level_window(hwnd):
+                return True
+            title = win32gui.GetWindowText(hwnd)
+            if not title or not title.strip() or not _VALID_TITLE_RE.fullmatch(title):
+                return True
+            left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+            width, height = right - left, bottom - top
+            if not (0 < width <= MAX_WINDOW_DIMENSION and 0 < height <= MAX_WINDOW_DIMENSION
+                    and width * height <= MAX_WINDOW_PIXELS):
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            process_name = _process_basename(pid)
+        except pywintypes.error:
+            return True  # 窗口可能在枚举过程中关闭。
+        discovered.append({
+            "title": title,
+            "process_name": process_name,
+            "width": width,
+            "height": height,
+        })
+        return True
+
+    win32gui.EnumWindows(visit, None)
+    title_counts = {}
+    for item in discovered:
+        title_counts[item["title"]] = title_counts.get(item["title"], 0) + 1
+    needle = query.casefold() if query else None
+    filtered = []
+    for item in discovered:
+        if needle and needle not in item["title"].casefold() and needle not in (item["process_name"] or "").casefold():
+            continue
+        filtered.append({**item, "unique_title": title_counts[item["title"]] == 1})
+    return {
+        "windows": filtered[:limit],
+        "total": len(filtered),
+        "truncated": len(filtered) > limit,
+    }
 
 
 def find_window(title, *, lang=None):
@@ -81,7 +166,8 @@ def _capture(title, identity, *, lang=None):
         raise ValueError(t("screenshot.window_changed", lang=lang))
     left, top, right, bottom = win32gui.GetWindowRect(hwnd)
     width, height = right - left, bottom - top
-    if not (0 < width <= 8192 and 0 < height <= 8192 and width * height <= 36_000_000):
+    if not (0 < width <= MAX_WINDOW_DIMENSION and 0 < height <= MAX_WINDOW_DIMENSION
+            and width * height <= MAX_WINDOW_PIXELS):
         raise ValueError(t("screenshot.unsupported_size", lang=lang))
 
     screen_handle = win32gui.GetDC(0)
@@ -176,11 +262,24 @@ def register_window_screenshot(ctx):
                 continue
 
     @ctx.mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    async def list_windows(
+        query: Annotated[str | None, Field(min_length=1, max_length=256)] = None,
+        limit: Annotated[int, Field(ge=1, le=100)] = 40,
+        project: str | None = None,
+    ) -> CallToolResult:
+        """列出当前可见且未最小化的 Windows 顶层窗口标题与进程名，便于传入 window_screenshot。List visible, non-minimized Windows top-level windows (title, process_name, dimensions, unique_title) before calling window_screenshot. Optional case-insensitive query filters by title or process name."""
+        summary = await asyncio.to_thread(enumerate_windows, query=query, limit=limit)
+        return CallToolResult(
+            structuredContent=summary,
+            content=[TextContent(type="text", text=json.dumps(summary, ensure_ascii=False))],
+        )
+
+    @ctx.mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
     async def window_screenshot(
         window_title: Annotated[str, Field(min_length=1, max_length=512, pattern=r"^[^\x00-\x1f\x7f]+$")],
         project: str | None = None,
     ) -> CallToolResult:
-        """截取指定 Windows 窗口并返回文件信息。Pass screenshot_path directly to read_image. If pending, get the path from approval_status after approval."""
+        """截取指定 Windows 窗口并返回文件信息（可先调用 list_windows 获取准确标题）。Capture a unique visible Windows window by exact title. Call list_windows first if unsure of the exact title. Pass screenshot_path directly to read_image. If pending, get the path from approval_status after approval."""
         cid, scope, _ = ctx.current_call()
         await asyncio.to_thread(cleanup)
         lang = resolve_lang(load_ui_lang_pref(ctx.state))
@@ -235,7 +334,13 @@ def register_window_screenshot(ctx):
         project, _, _ = resolver.projects.select(capture["project"])
         return Scope(project, ("read",), [str(output / path.name)], action, impact_key="approval.impact.read_image")
 
+    def resolve_list(resolver, cid, action, args):
+        project, _, _ = resolver.projects.select(args.get("project"))
+        return Scope(project, ("read",), [], "列出当前可见的 Windows 顶层窗口标题。",
+                     impact_key="screenshot.list_impact")
+
     ctx.register_tools({"read_image"}, resolve_image)
+    ctx.register_tools({LIST_WINDOWS}, resolve_list)
     ctx.register_tools({WINDOW_SCREENSHOT}, resolve, protects_publish={WINDOW_SCREENSHOT})
     ctx.generated_downloads(WINDOW_SCREENSHOT, output, core_permission="read")
     ctx.cleanup.append(cleanup)

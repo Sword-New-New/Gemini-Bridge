@@ -3209,6 +3209,8 @@ function makeDoc(...cards) {
   i18n.setLangPref("en", { persistLocal: false, silent: true });
   assert.equal(i18n.getLang(), "en");
   assert.equal(i18n.t("status.pendingCount", { count: 3 }), "3 pending");
+  assert.equal(i18n.t("action.list_windows"), "List desktop windows");
+  assert.equal(formatAction("list_windows"), "List desktop windows");
   assert.equal(i18n.t("action.window_screenshot"), "Capture Windows window");
   assert.equal(formatAction("window_screenshot"), "Capture Windows window");
   assert.equal(formatAction("apply_patch"), "Patch file");
@@ -3239,6 +3241,8 @@ function makeDoc(...cards) {
   i18n.syncLangFromDashboard({ pref: "zh-CN", effective: "zh-CN", supported: ["en", "zh-CN"] });
   assert.equal(i18n.getLang(), "zh-CN");
   assert.equal(i18n.t("status.pendingCount", { count: 3 }), "3 项待审批");
+  assert.equal(i18n.t("action.list_windows"), "列出 Windows 窗口");
+  assert.equal(formatAction("list_windows"), "列出 Windows 窗口");
   assert.equal(i18n.t("action.window_screenshot"), "截取 Windows 窗口");
   assert.equal(formatAction("window_screenshot"), "截取 Windows 窗口");
   i18n.setLangPref("auto", { persistLocal: false, silent: true });

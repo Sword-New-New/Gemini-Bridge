@@ -174,6 +174,7 @@ export default Object.freeze({
   "action.suspend_pc": "Suspend / sleep PC (affects entire system)",
   "action.power_status": "Check power countdown",
   "action.cancel_power_request": "Cancel power request",
+  "action.list_windows": "List desktop windows",
   "action.window_screenshot": "Capture Windows window",
   "action.approval_status": "Check approval status",
   "action.cancel_approval": "Cancel pending approval",
