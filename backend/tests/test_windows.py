@@ -48,6 +48,19 @@ class WindowsPolicies(unittest.TestCase):
                 self.assertTrue(Path(data["path"]).is_file())
                 self.assertIn("allowed_extensions" if family == "firefox" else "allowed_origins", data)
 
+    def test_trash_signature_ignores_windows_ctime_drift(self):
+        from types import SimpleNamespace
+        from gemini_bridge import project_trash
+
+        fstat_like = SimpleNamespace(st_dev=1, st_ino=2, st_size=10, st_mtime_ns=200, st_ctime_ns=200)
+        lstat_like = SimpleNamespace(st_dev=1, st_ino=2, st_size=10, st_mtime_ns=200, st_ctime_ns=100)
+        mutated = SimpleNamespace(st_dev=1, st_ino=2, st_size=10, st_mtime_ns=201, st_ctime_ns=201)
+        with patch.object(project_trash.os, "name", "nt"):
+            self.assertEqual(project_trash.signature(fstat_like), project_trash.signature(lstat_like))
+            self.assertNotEqual(project_trash.signature(fstat_like), project_trash.signature(mutated))
+        with patch.object(project_trash.os, "name", "posix"):
+            self.assertNotEqual(project_trash.signature(fstat_like), project_trash.signature(lstat_like))
+
 
 @unittest.skipUnless(os.name == "nt", "requires Windows")
 class WindowsRuntime(unittest.TestCase):
@@ -193,3 +206,42 @@ class WindowsRuntime(unittest.TestCase):
             self.assertEqual(protected.read_bytes(), b"keep")
             windows_move(source, protected, True)
             self.assertEqual(protected.read_bytes(), b"new")
+
+    def test_delete_file_preview_and_trash_modified_file(self):
+        from gemini_bridge.project_registry import Projects
+        from gemini_bridge.project_trash import ProjectTrash
+
+        trashed = []
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            project_dir = base / "repo"
+            state_dir = base / "state"
+            project_dir.mkdir()
+            state_dir.mkdir()
+            target = project_dir / "edited.txt"
+            target.write_text("v1", encoding="utf-8")
+            time.sleep(0.05)
+            target.write_text("v2-modified", encoding="utf-8")
+
+            config = state_dir / "projects.json"
+            config.write_text(json.dumps({
+                "default": "demo",
+                "projects": {"demo": {"root": str(project_dir), "instructions": [], "tasks": {}}},
+            }), encoding="utf-8")
+            with (
+                patch.object(Path, "home", return_value=base / "fake-home"),
+                patch.dict(os.environ, {"LOCALAPPDATA": str(base / "local"), "APPDATA": str(base / "roaming")}),
+            ):
+                projects = Projects(config, base, state_dir)
+                trash = ProjectTrash(projects, trash=lambda p, parent: trashed.append((p, parent)))
+
+                preview = trash.run("edited.txt", "preview", None, None, None)
+                self.assertEqual(preview["state"], "awaiting_confirmation")
+                result = trash.run("edited.txt", "trash", preview["confirmation_token"], None, None)
+                self.assertEqual(result["state"], "trashed")
+                self.assertEqual(trashed, [(target.resolve(), None)])
+
+                preview2 = trash.run("edited.txt", "preview", None, None, None)
+                target.write_text("v3-changed-after-preview", encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    trash.run("edited.txt", "trash", preview2["confirmation_token"], None, None)
