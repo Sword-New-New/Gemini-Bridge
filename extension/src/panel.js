@@ -300,6 +300,10 @@ function syncPolicySelection(forceResetDraft = false) {
 
   const withCommand = supportsCommandPolicy(dash, matched?.policy);
   const serverPolicy = normalizePolicy(matched?.policy, state.selectedConnectionId, project, installedPlugins, withCommand);
+  if (dash.capabilities?.screen) {
+    const screen = matched?.policy?.screen;
+    serverPolicy.screen = screen === "allow" || screen === "ask" ? screen : "deny";
+  }
   const serverRevision = matched?.revision ?? 0;
 
   if (forceResetDraft || !state.policyDirty || !state.policyDraft) {
@@ -633,6 +637,7 @@ const handlers = {
       delete: "allow",
       push: "allow",
       power: "allow",
+      ...(dash.capabilities?.screen ? { screen: "allow" } : {}),
       ...(withCommand ? { command: "allow", commandAllowPrefixes: [] } : {}),
       tasks,
       plugins,
@@ -664,6 +669,7 @@ const handlers = {
       delete: "ask",
       push: "ask",
       power: "ask",
+      ...(dash.capabilities?.screen ? { screen: "ask" } : {}),
       ...(withCommand ? { command: "ask", commandAllowPrefixes: [] } : {}),
       tasks,
       plugins,
@@ -851,6 +857,7 @@ function focusCheckedRadio(key) {
     command: t("perm.cmdName"),
     delete: t("perm.deleteName"),
     push: t("perm.pushName"),
+    screen: t("perm.screenName"),
     power: t("perm.powerName"),
   };
   const aria = t("tri.aria", { label: labelMap[key] ?? key });

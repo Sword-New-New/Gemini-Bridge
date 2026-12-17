@@ -7815,6 +7815,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       installedPlugins,
       withCommand
     );
+    if (dash.capabilities?.screen) {
+      const screen = matched?.policy?.screen;
+      serverPolicy.screen = screen === "allow" || screen === "ask" ? screen : "deny";
+    }
     const serverRevision = matched?.revision ?? 0;
     if (forceReset || !state.policyDirty || !state.policyDraft) {
       state.policyBaseline = JSON.stringify(serverPolicy);
@@ -8087,6 +8091,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
     const withCommand = supportsCommandPolicy(dash, state.policyDraft);
     const nextPolicy = buildPresetPolicy("approve", state.selectedConnectionId, project, installedPlugins, withCommand);
+    if (dash.capabilities?.screen) nextPolicy.screen = "ask";
     state.policyDraft = nextPolicy;
     state.policyDirty = JSON.stringify(nextPolicy) !== state.policyBaseline;
     if (dash.enforcement !== "active") {
@@ -8117,6 +8122,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const installedPlugins = Array.isArray(dash.plugins) ? dash.plugins : [];
       const withCommand = supportsCommandPolicy(dash, state.policyDraft);
       const nextPolicy = buildPresetPolicy("auto", state.selectedConnectionId, project, installedPlugins, withCommand);
+      if (dash.capabilities?.screen) nextPolicy.screen = "allow";
       state.policyDraft = nextPolicy;
       state.policyDirty = JSON.stringify(nextPolicy) !== state.policyBaseline;
       if (dash.enforcement !== "active") {
@@ -9531,6 +9537,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             el("h4", { class: "gb-box-title", text: tr("overlay.highRiskTitle") }),
             makeRow(tr("overlay.permDelete"), tr("overlay.permDeleteDesc"), draft.delete, (v) => setField("delete", v)),
             makeRow(tr("overlay.permPush"), tr("overlay.permPushDesc"), draft.push, (v) => setField("push", v)),
+            ...(dash.capabilities?.screen ? [
+              makeRow(tr("perm.screenName"), tr("perm.screenDesc"), draft.screen, (v) => setField("screen", v), true),
+            ] : []),
             makeRow(tr("overlay.permPower"), tr("overlay.permPowerDesc"), draft.power, (v) => setField("power", v), true),
           ]);
 

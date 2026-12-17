@@ -113,8 +113,9 @@
         "delete": "ask",
         "push": "deny",
         "power": "deny",
+        "screen": "deny",
         "command": "ask",
-        "commandAllowPrefixes": ["npm", "pytest"],
+        "commandAllowPrefixes": ["echo", "pwd"],
         "tasks": { "test": "allow", "lint": "ask" },
         "plugins": { "godot": "ask" }
       }
@@ -198,14 +199,14 @@
 
 ### 2.4 `approvals.decide`
 请求：`{ "v": 1, "op": "approvals.decide", "id": "apr_xxx", "decision": "allow_once" | "allow_similar" | "allow_all" | "deny" | "cancel" }`
-- `allow_similar`（仅用于可安全提取单一命令前缀的 `run_command` 审批）：在同一 SQLite 事务内批准当前请求，并将该命令前缀（如 `"npm"`）加入项目策略的 `commandAllowPrefixes`（保持 `command: "ask"`），使同版本其他旧待审请求变为 `stale`。若审批属于含管道/串联/子 shell 的复合命令，后端不提供 `allow_similar` 选项（仅允许 `allow_once` 或 `allow_all`）。
+- `allow_similar`（仅用于可安全提取单一命令前缀的 `run_command` 审批）：在同一 SQLite 事务内批准当前请求，并将该命令前缀（如 `"echo"`）加入项目策略的 `commandAllowPrefixes`（保持 `command: "ask"`），使同版本其他旧待审请求变为 `stale`。若审批属于含管道/串联/子 shell 的复合命令，后端不提供 `allow_similar` 选项（仅允许 `allow_once` 或 `allow_all`）。
 - `allow_all` 在同一 SQLite 事务内批准当前请求并把对应的权限键（含 `command`、插件权限键或单个任务名）设为 `allow`，同时使同版本其他旧待审请求变为 `stale`；高危权限仍独立隔离。
 - 常见错误码：`already_decided`、`revision_conflict`、`approval_refresh_required`。
 
 > `approvals.list` 中每条 `run_command` 待审批项可附带可选字段：
 > - `command`（字符串，原始命令文本，前端用于代码块高亮展示）
 > - `cwd`（字符串，执行目录）
-> - 命令持久放行选项示例：`[{"decision":"allow_similar","label":"允许同类 (npm)","prefix":"npm"},{"decision":"allow_all","label":"允许所有命令"}]`。仅在两个选项都可用时显示切换按钮。
+> - 命令持久放行选项示例：`[{"decision":"allow_similar","label":"允许同类 (echo)","prefix":"echo"},{"decision":"allow_all","label":"允许所有命令"}]`。仅在两个选项都可用时显示切换按钮。
 
 ### 2.5 `activity.list`
 请求：`{ "v": 1, "op": "activity.list", "cursor": null }`
@@ -341,8 +342,12 @@ macOS 扩展通过本机消息发送 `{ "v": 1, "op": "notify.send", "title": "G
 - 通过项目路径守卫校验目标为项目内普通文件，按文件头魔数校验格式（PNG / JPEG / WebP / GIF）并限制单次字节上限（默认 ≤ 5 MiB）；
 - 返回 `[json_metadata, Image(data, format)]` MCP 原生图片块，供 Gemini 直接查看项目内设计稿、图表或脚本生成的截图。
 
+#### Windows 窗口枚举与截图
+
+- Windows 后端通过 `capabilities.screen` 声明独立的窗口访问权限。项目策略的 `screen` 缺省为 `deny`，适用于窗口枚举、截图、截图缓存读取与下载。普通项目图片仍由 `read` 控制。只读会话禁止访问桌面。“审批”预设将 `screen` 设为 `ask`，“完全放开”将其设为 `allow`。
+
 ### 3.2 核心通用命令行执行（`run_command` / `command_status` / `stop_command`）
-- 默认启用（无需额外启动参数），归属核心权限键 `command`（三态：`deny` / `ask` / `allow`）与按项目保存的同类白名单数组 `commandAllowPrefixes`（如 `["npm", "pytest"]`）；
+- 默认启用（无需额外启动参数），归属核心权限键 `command`（三态：`deny` / `ask` / `allow`）与按项目保存的同类白名单数组 `commandAllowPrefixes`（如 `["echo", "pwd"]`）；
 - **工具集（3 个）**：
   - `run_command(command, cwd=".", timeout_seconds=20, background=False, project=None, worktree=None)` 在指定项目或其子目录 `cwd` 内执行命令。前台默认且最多等待 20 秒，兼容传入最长 1800 秒的旧参数，超出 20 秒按 20 秒处理。在等待时间内结束会直接返回 `exit_code`、`stdout_tail`、`stderr_tail` 和 `elapsed_seconds`。设置 `background=True` 或等待到期时命令仍在运行，会返回 `job_id`，命令继续在后台执行。
   - `command_status(job_id, tail_bytes=8000, wait_seconds=0)`：只读查询运行状态、退出码与最新输出日志。默认立即返回，可等待 0–35 秒；命令结束或当前会话收到转向留言时提前返回，转向不会终止命令。主动后台运行的任务或常驻服务无需轮询至退出。
@@ -351,7 +356,7 @@ macOS 扩展通过本机消息发送 `{ "v": 1, "op": "notify.send", "title": "G
 - **权限与风险判定**：
   - 常规「审批」预设对应 `command: "ask"`（`commandAllowPrefixes: []`）；「完全放开」预设对应 `command: "allow"`；
   - 项目决定授权归属和初始目录。命令以本机账号运行，可访问该账号有权访问的项目外文件和系统资源。已授权作业的状态和停止操作只对原连接开放。
-  - 当 `command == "ask"` 时：若为不含管道/串联/子 shell（`|`、`&&`、`||`、`;`、`` ` ``、`$()`、重定向）的简单命令，后端提取规范化主命令前缀（如 `npm`、`pytest`、`python3`）；若前缀已在 `commandAllowPrefixes` 中则直接放行，否则生成审批卡并附带 `command`、`cwd` 与 `allowOptions: [{decision:"allow_similar", label:"允许同类 (<prefix>)", prefix}, {decision:"allow_all", label:"允许所有命令"}]`；
+  - 当 `command == "ask"` 时，仅允许 `echo` 和无参数的 `pwd` 按命令名放行。Windows 还支持 `Write-Output` 和无参数的 `Get-Location`。参数仅允许 ASCII 字母、数字及 `_./:+-`，以空格或制表符分隔。带引号、变量或复合语法的命令均需审批。解释器、包管理器、脚本运行器和 Git 不支持同类放行。读取旧策略时忽略不再支持的前缀，保存新策略时拒绝无效前缀。显式的 `command: "allow"` 仍放行全部命令。
   - 若为复合命令（含管道/串联等），后端不提供 `allow_similar`，仅提供 `allow_once` 与 `allow_all`；
   - 若命中明显高危命令模式（如 `rm -rf`、`sudo`、`curl ... | sh`、`mkfs`/`dd`/`shutdown`/`reboot`/`git push --force`），后端仍允许用户自行决策，但需标记 `risk: "high"`（前端以珊瑚红高危光晕提醒）且默认不纳入 `allow_similar` 自动放行。
 - **向后兼容**：后端在 `dashboard.get` 返回 `capabilities: { "command": true }`；前端仅在检测到 `capabilities.command === true`（或现有策略含 `command` 键）时在 `policy.save` 中携带 `command` / `commandAllowPrefixes` 并在设置抽屉展示对应控件，确保兼容旧版本机宿主。

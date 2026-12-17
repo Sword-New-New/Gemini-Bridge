@@ -531,6 +531,13 @@ function makeDoc(...cards) {
   assert.equal(cmdApprove.mode, "approve");
   assert.equal(cmdApprove.barLabel, "审批");
 
+  const screenPolicy = describePolicySummary(
+    { read: "allow", write: "ask", screen: "allow", tasks: {}, plugins: {} },
+    { id: "webapp", tasks: [] }, []
+  );
+  assert.equal(screenPolicy.mode, "custom");
+  assert.ok(screenPolicy.autoAllows.includes("窗口枚举与截图"));
+
   const cmdPrefixAllow = describePolicySummary(
     {
       read: "allow",

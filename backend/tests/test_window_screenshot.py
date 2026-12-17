@@ -63,14 +63,14 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         )
         self.capture = self.enterContext(patch(f"{module}.capture_window", return_value=self.png))
 
-    def set_read_policy(self, mode):
+    def set_screen_policy(self, mode):
         policy = dict.fromkeys(KEYS, "deny")
-        policy.update(connectionId=self.cid, read=mode, tasks={}, plugins={})
+        policy.update(connectionId=self.cid, screen=mode, tasks={}, plugins={})
         self.engine.store.save("demo", policy, self.revision, self.projects.config["projects"], set())
         self.revision += 1
 
     async def request(self, **options):
-        self.set_read_policy("ask")
+        self.set_screen_policy("ask")
         receipt = await self.engine.call(self.cid, "window_screenshot", {"window_title": self.title, **options})
         self.assertEqual(receipt.structuredContent["status"], "pending")
         self.capture.assert_not_called()
@@ -107,7 +107,7 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         store = self.engine.store
         card, = store.approvals()["items"]
         self.assertIn("Capture the Windows window", card["impact"])
-        self.assertEqual(card["allowOptions"][0]["label"], "Allow all")
+        self.assertEqual(card["allowOptions"][0]["label"], "Always allow screen access")
         self.assertEqual(store.activity(None)["items"][0]["summary"], card["impact"])
 
         save_ui_lang_pref(self.state, "zh-CN")
@@ -121,10 +121,10 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         second = await self.engine.call(self.cid, "window_screenshot", {"window_title": self.title})
         pending = next(item for item in store.approvals()["items"] if item["id"] == second.structuredContent["id"])
         self.assertIn("截取 Windows 窗口", pending["impact"])
-        self.assertEqual(pending["allowOptions"][0]["label"], "允许全部")
+        self.assertEqual(pending["allowOptions"][0]["label"], "始终允许窗口枚举与截图")
 
     async def test_read_image_reads_capture_without_copy(self):
-        self.set_read_policy("allow")
+        self.set_screen_policy("allow")
         result = await self.engine.call(self.cid, "window_screenshot", {"window_title": self.title})
         summary = result.structuredContent
         self.assert_screenshot(result, summary)
@@ -143,8 +143,52 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(PermissionError, "截图已过期"):
             await self.engine.call(self.cid, "read_image", args)
 
+    async def test_readonly_session_blocks_desktop_even_when_project_allows(self):
+        self.set_screen_policy("allow")
+        store = self.engine.store
+        token = store.chat_ticket(Owner.issuer, self.cid, "/app/test")["sessionToken"]
+        store.set_chat_mode(Owner.issuer, self.cid, "/app/test", "readonly")
+        with self.assertRaises(PermissionError):
+            await self.engine.call(self.cid, "window_screenshot", {"window_title": self.title, "session_id": token})
+        self.find_window.assert_not_called()
+
+    async def test_legacy_read_grant_cannot_access_desktop(self):
+        policy = dict.fromkeys(KEYS, "deny")
+        policy.update(connectionId=self.cid, read="allow", tasks={}, plugins={})
+        self.engine.store.save("demo", policy, 0, self.projects.config["projects"], set())
+        for name, args in (("list_windows", {}), ("window_screenshot", {"window_title": self.title})):
+            with self.assertRaises(PermissionError):
+                await self.engine.call(self.cid, name, args)
+        self.find_window.assert_not_called()
+        self.capture.assert_not_called()
+
+    async def test_revocation_blocks_capture_cache_and_ticket(self):
+        self.set_screen_policy("allow")
+        result = await self.engine.call(self.cid, "window_screenshot", {"window_title": self.title})
+        summary = result.structuredContent
+        ticket = urlsplit(summary["download_url"]).path.rsplit("/", 1)[1]
+        info = self.owner.consume_download_ticket(ticket)
+        self.assertEqual(list(info["binding"]["rights"]), ["screen"])
+        self.set_screen_policy("deny")
+        with self.assertRaises(PermissionError):
+            self.engine.verify_ticket(info)
+        with self.assertRaises(PermissionError):
+            await self.engine.call(self.cid, "read_image", {"path": summary["screenshot_path"]})
+
+    async def test_title_lookup_failure_is_not_reported_before_approval(self):
+        self.find_window.side_effect = ValueError("no match")
+        await self.request()
+
+    async def test_persistent_grant_does_not_grant_file_reads(self):
+        aid = await self.request()
+        self.engine.store.decide(aid, "allow_all", instance=Owner.issuer)
+        with self.engine.store.read_tx() as db:
+            _, policy = self.engine.store.policy(db, self.cid, "demo")
+        self.assertEqual(policy["screen"], "allow")
+        self.assertEqual(policy["read"], "deny")
+
     async def test_deny_does_not_capture(self):
-        self.set_read_policy("deny")
+        self.set_screen_policy("deny")
         with self.assertRaises(PermissionError):
             await self.engine.call(self.cid, "window_screenshot", {"window_title": self.title})
         self.capture.assert_not_called()
@@ -157,7 +201,7 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.capture.assert_not_called()
 
     async def test_capture_cleans_expired_cache_before_saving(self):
-        self.set_read_policy("allow")
+        self.set_screen_policy("allow")
         captures_dir = self.state.resolve() / "window-captures"
         captures_dir.mkdir(parents=True, exist_ok=True)
         expired_file = captures_dir / f"window-upright-{'0' * 32}.png"
@@ -184,7 +228,7 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(result.structuredContent["screenshot_path"], rows)
 
     async def test_disabled_drive_blocks_window_tools_before_window_lookup(self):
-        self.set_read_policy("allow")
+        self.set_screen_policy("allow")
         self.projects.config["projects"]["demo"]["root"] = self.state.anchor
         with patch.dict(os.environ, GEMINI_BRIDGE_ALLOW_DRIVE_ROOTS="0"):
             for name, args in (("list_windows", {}), ("window_screenshot", {"window_title": self.title})):
@@ -193,7 +237,7 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
         self.find_window.assert_not_called()
         self.capture.assert_not_called()
 
-    async def test_list_windows_reuses_read_policy_and_approval(self):
+    async def test_list_windows_uses_screen_policy_and_approval(self):
         sample = {
             "windows": [
                 {"title": "Editor - main.py", "process_name": "Code.exe", "width": 1280, "height": 800, "unique_title": True},
@@ -202,12 +246,12 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
             "truncated": False,
         }
         with patch("gemini_bridge.window_screenshot.enumerate_windows", return_value=sample) as enum_mock:
-            self.set_read_policy("deny")
+            self.set_screen_policy("deny")
             with self.assertRaises(PermissionError):
                 await self.engine.call(self.cid, "list_windows", {"query": "Editor"})
             enum_mock.assert_not_called()
 
-            self.set_read_policy("ask")
+            self.set_screen_policy("ask")
             pending = await self.engine.call(self.cid, "list_windows", {"query": "Editor", "limit": 10})
             self.assertEqual(pending.structuredContent["status"], "pending")
             enum_mock.assert_not_called()
@@ -225,7 +269,7 @@ class WindowScreenshotTests(unittest.IsolatedAsyncioTestCase):
             enum_mock.assert_called_once_with(query="Editor", limit=10)
 
             enum_mock.reset_mock()
-            self.set_read_policy("allow")
+            self.set_screen_policy("allow")
             direct = await self.engine.call(self.cid, "list_windows", {})
             self.assertEqual(direct.structuredContent, sample)
             enum_mock.assert_called_once_with(query=None, limit=40)

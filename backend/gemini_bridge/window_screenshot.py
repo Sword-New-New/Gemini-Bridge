@@ -263,8 +263,9 @@ def capture_window(title, identity, *, lang=None):
 
 
 def register_window_screenshot(ctx):
-    from .permission_scope import Scope
+    from .permission_scope import Scope, current_session
 
+    ctx.capabilities["screen"] = True
     output = ctx.state.resolve() / "window-captures"
 
     def cleanup():
@@ -301,6 +302,8 @@ def register_window_screenshot(ctx):
         cid, scope, _ = ctx.current_call()
         await asyncio.to_thread(cleanup)
         lang = resolve_lang(load_ui_lang_pref(ctx.state))
+        if scope.window_identity is None:
+            raise ValueError(t("screenshot.window_required", lang=lang))
         data = await asyncio.to_thread(capture_window, window_title, scope.window_identity, lang=lang)
         output.mkdir(mode=0o700, parents=True, exist_ok=True)
         target = output / f"window-upright-{uuid.uuid4().hex}.png"
@@ -324,10 +327,21 @@ def register_window_screenshot(ctx):
     def resolve(resolver, cid, action, args):
         project, _, _ = resolver.select(args.get("project"))
         title = args["window_title"]
-        identity = find_window(title, lang=resolver.store.language())
-        # Preserve the old fingerprint for approvals queued before localization.
-        return Scope(project, ("read",), [], f"截取 Windows 窗口「{title}」并将图片返回给 Gemini。",
-                     window_identity=identity, impact_key="screenshot.impact", impact_args={"title": title})
+        # Avoid leaking title matches to a denied connection or session.
+        with resolver.store.read_tx() as db:
+            _, policy = resolver.store.policy(db, cid, project)
+        session = current_session.get()
+        scope = Scope(project, ("screen",), [], f"截取 Windows 窗口「{title}」并将图片返回给 Gemini。",
+                      impact_key="screenshot.impact", impact_args={"title": title})
+        mode, _ = ctx.mcp.permissions.effective_mode(scope.mode(policy), scope, session and session["mode"])
+        if mode != "deny":
+            try:
+                scope.window_identity = find_window(title, lang=resolver.store.language())
+            except ValueError:
+                # A missing/ambiguous title must also prompt before reporting the result.
+                if mode != "ask":
+                    raise
+        return scope
 
     def resolve_image(resolver, cid, action, args):
         path = Path(args["path"])
@@ -336,7 +350,7 @@ def register_window_screenshot(ctx):
             return resolver.target_scope(
                 None, ("read",), [target], action, impact_key="approval.impact.read_image",
             )
-        with resolver.store.tx() as db:
+        with resolver.store.read_tx() as db:
             capture = db.execute(
                 "SELECT project FROM window_captures WHERE path=? AND cid=? AND expires>?",
                 (str(output / path.name), cid, time.time()),
@@ -350,17 +364,17 @@ def register_window_screenshot(ctx):
         if current != path:
             raise PermissionError(t("screenshot.path_changed", directory=resolver.store.directory))
         project, _, _ = resolver.select(capture["project"])
-        return Scope(project, ("read",), [str(output / path.name)], action, impact_key="approval.impact.read_image")
+        return Scope(project, ("screen",), [str(output / path.name)], action, impact_key="screenshot.read_cache")
 
     def resolve_list(resolver, cid, action, args):
         project, _, _ = resolver.select(args.get("project"))
-        return Scope(project, ("read",), [], "列出当前可见的 Windows 顶层窗口标题。",
+        return Scope(project, ("screen",), [], "列出当前可见的 Windows 顶层窗口标题。",
                      impact_key="screenshot.list_impact")
 
     ctx.register_tools({"read_image"}, resolve_image)
     ctx.register_tools({LIST_WINDOWS}, resolve_list)
     ctx.register_tools({WINDOW_SCREENSHOT}, resolve, protects_publish={WINDOW_SCREENSHOT})
-    ctx.generated_downloads(WINDOW_SCREENSHOT, output, core_permission="read")
+    ctx.generated_downloads(WINDOW_SCREENSHOT, output, core_permission="screen")
     ctx.cleanup.append(cleanup)
 
 

@@ -43,6 +43,17 @@ def _ensure_wal_mode(path, *, retries: int = 25) -> None:
             time.sleep(min(0.01 * (attempt + 1), 0.1))
 
 
+def load_policy(data):
+    """Ignore obsolete command grants during execution and dashboard edits."""
+    policy = json.loads(data)
+    if "commandAllowPrefixes" in policy:
+        policy["commandAllowPrefixes"] = [
+            item for item in policy["commandAllowPrefixes"]
+            if isinstance(item, str) and command_prefix(item) == item
+        ]
+    return policy
+
+
 class Store(NoteRouting):
     def __init__(self, path, *, note_instance=""):
         self.note_instance = note_instance
@@ -568,7 +579,7 @@ class Store(NoteRouting):
         row = db.execute(
             "SELECT revision,data FROM policies WHERE cid=? AND project=?", (cid, project)
         ).fetchone()
-        return (row[0], json.loads(row[1])) if row else (0, {})
+        return (row[0], load_policy(row[1])) if row else (0, {})
 
     def save(self, project, policy, revision, projects, plugins, *, commands=False):
         if not isinstance(project, str) or project not in projects or not isinstance(policy, dict):
@@ -576,12 +587,13 @@ class Store(NoteRouting):
         tasks = policy.get("tasks")
         plugin_modes = policy.get("plugins")
         required = KEYS | {"tasks", "plugins", "connectionId"}
-        allowed = required | ({"command", "commandAllowPrefixes"} if commands else set())
+        allowed = required | {"screen"} | ({"command", "commandAllowPrefixes"} if commands else set())
         if (
             not required <= set(policy) <= allowed
             or type(revision) is not int
             or not isinstance(policy["connectionId"], str)
             or any(policy[k] not in MODES for k in KEYS)
+            or policy.get("screen", "deny") not in MODES
             or ("command" in policy and policy["command"] not in MODES)
             or ("commandAllowPrefixes" in policy and not valid_prefixes(policy["commandAllowPrefixes"]))
             or not isinstance(tasks, dict)
@@ -600,6 +612,8 @@ class Store(NoteRouting):
             if saved_revision != revision:
                 raise Problem("revision_conflict", self._text("approval.policy_revision_conflict"))
             policy = dict(policy)
+            if "screen" in previous:
+                policy.setdefault("screen", previous["screen"])
             if commands:
                 policy.setdefault("command", previous.get("command", "ask"))
                 policy.setdefault("commandAllowPrefixes", previous.get("commandAllowPrefixes", []))
@@ -681,6 +695,12 @@ class Store(NoteRouting):
                     options = command_allow_options(
                         command_prefix(args["command"]), policy.get("commandAllowPrefixes", []), lang=lang,
                     )
+                elif "screen" in signature["permissions"]:
+                    options = [{
+                        "decision": "allow_all",
+                        "label": t("screenshot.allow_label", lang=lang),
+                        "hint": t("screenshot.allow_hint", lang=lang),
+                    }]
                 else:
                     options = [{
                         "decision": "allow_all",
@@ -742,6 +762,8 @@ class Store(NoteRouting):
         if row["action"] == "run_command" and row["args"]:
             command = json.loads(row["args"])["command"]
             item.update(command=command, cwd=item["targets"][0], risk="normal" if command_prefix(command) else "high")
+            if item["risk"] == "high" and "allowOptions" in item:
+                item["allowOptions"] = [o for o in item["allowOptions"] if o["decision"] != "allow_similar"]
             if row["reply_notice"]:
                 item["impact"] += " · " + row["reply_notice"]
         return item
@@ -830,7 +852,7 @@ class Store(NoteRouting):
                     modes, key = policy["tasks"], permission[5:]
                 elif permission.startswith("plugin:"):
                     modes, key = policy["plugins"], permission[7:]
-                elif permission in KEYS:
+                elif permission in KEYS or permission == "screen":
                     modes, key = policy, permission
                 else:
                     raise Problem("invalid_policy", self._text("approval.unknown_permission"))
@@ -985,7 +1007,7 @@ class Store(NoteRouting):
                 "policies": [
                     {
                         "projectId": r["project"],
-                        "policy": json.loads(r["data"]),
+                        "policy": load_policy(r["data"]),
                         "revision": r["revision"],
                     }
                     for r in db.execute(

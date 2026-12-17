@@ -40,6 +40,7 @@ export function describePolicySummary(rawPolicy, project, installedPlugins = [])
     policy.write === "allow" &&
     policy.delete === "allow" &&
     policy.push === "allow" &&
+    (policy.screen === undefined || policy.screen === "allow") &&
     policy.power === "allow" &&
     (!hasCommand || cmdVal === "allow") &&
     allTasksAllow &&
@@ -59,6 +60,7 @@ export function describePolicySummary(rawPolicy, project, installedPlugins = [])
   const noExtraAllows =
     policy.delete !== "allow" &&
     policy.push !== "allow" &&
+    policy.screen !== "allow" &&
     policy.power !== "allow" &&
     (!hasCommand || (cmdVal !== "allow" && cmdPrefixes.length === 0)) &&
     taskNames.every((tName) => taskVal(tName) !== "allow") &&
@@ -94,6 +96,10 @@ export function describePolicySummary(rawPolicy, project, installedPlugins = [])
   }
   if (policy.push === "allow") {
     autoAllows.push(t("policy.item.push"));
+    hasHighRiskAllow = true;
+  }
+  if (policy.screen === "allow") {
+    autoAllows.push(t("perm.screenName"));
     hasHighRiskAllow = true;
   }
   if (policy.power === "allow") {
@@ -227,6 +233,9 @@ const HIGH_RISK_CORE = new Set([
   "delete_file",
   "push",
   "git_exec",
+  "screen",
+  "window_screenshot",
+  "list_windows",
   "power",
   "shutdown_pc",
   "suspend_pc",
@@ -1358,6 +1367,14 @@ export function renderPermissionsPanel(container, state, handlers) {
         disabled: controlsDisabled,
         onChange: (v, focus) => handlers.onChangePolicyField("push", v, focus),
       }),
+      ...(draft.screen !== undefined ? [renderPolicyRow({
+        name: t("perm.screenName"),
+        desc: t("perm.screenDesc"),
+        warn: true,
+        value: draft.screen,
+        disabled: controlsDisabled,
+        onChange: (v, focus) => handlers.onChangePolicyField("screen", v, focus),
+      })] : []),
       renderPolicyRow({
         name: t("perm.powerName"),
         desc: t("perm.powerDesc"),

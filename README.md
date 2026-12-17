@@ -18,7 +18,7 @@ Supports **Linux, macOS, and Windows**. Optional headless web preview is availab
 - **Local-First Security Boundary**:
   - All permission changes and approval decisions run **strictly over browser Native Messaging**—no public control port is ever exposed.
   - Approval cards support **Allow once / Allow all / Deny** with collapsible file diffs. Optional `--approval-wait` (`0–45` seconds) lets quick local approvals return the tool result in the same MCP round-trip.
-  - **Controlled Command Execution (`run_command` / `command_status` / `stop_command`)**: Prompts by default with highlighted command and working directory. A split approval button switches between **Allow similar (e.g., `npm`)** and **Allow all commands** (auto-disabled for compound or high-risk commands), with background handoff, log tailing, and full child-process tree termination.
+  - **Controlled Command Execution (`run_command` / `command_status` / `stop_command`)**: Prompts by default with highlighted command and working directory. A split approval button switches between **Allow similar (e.g., `echo ready`)** and **Allow all commands**. Only a small set of literal shell builtins supports similar-command approval. Other commands require individual approval in Ask mode. Background execution, log tailing and full child-process tree termination are supported.
   - High-risk actions (file deletion, Git push, Linux power control) are gated separately with live visual status indicators.
 - **Background completion alerts** are off by default. Enable them in **Settings → More Settings** to show a desktop notification with the chat title when a reply finishes while you’re in another tab or app. The setting applies to all Gemini tabs. Clicking a browser notification returns to the original tab. Native macOS alerts only display the message. **Test notification** works with alerts off and omits the chat title.
 - **Guardrailed Permission Controls**:
@@ -188,7 +188,7 @@ python3 -m http.server 18765 --bind 127.0.0.1 --directory extension/src
 
 ## Windows Window Screenshots
 
-On an interactive Windows desktop, `list_windows` enumerates visible, non-minimized top-level windows (title, process basename, dimensions, and `unique_title`) using the selected project's `read` permission, and `window_screenshot` captures a single unique window by exact title in an isolated subprocess (8s timeout with one retry). Captures also reuse the selected project's `read` permission, protect against window swaps via `window_identity`, and return a `screenshot_path` plus a 15-minute connection-scoped download ticket that can be passed directly to `read_image` without copying files into your project. Some protected or hardware-accelerated windows may not render.
+On an interactive Windows desktop, `list_windows` enumerates visible, non-minimized top-level windows (title, process basename, dimensions, and `unique_title`) using the selected project's independent `screen` permission (denied by default), and `window_screenshot` captures a single unique window by exact title in an isolated subprocess (8s timeout with one retry). Cached image reads and download tickets also require `screen`. Existing file read grants do not enable desktop access. Captures protect against window swaps via `window_identity`, and return a `screenshot_path` plus a 15-minute connection-scoped download ticket that can be passed directly to `read_image` without copying files into your project. Some protected or hardware-accelerated windows may not render.
 
 ## Optional Plugins (Web Preview / Godot)
 

@@ -22,12 +22,30 @@ from gemini_bridge.service import build_app
 
 class CommandPolicyTests(unittest.TestCase):
     def test_similar_requires_one_simple_non_high_risk_command(self):
-        self.assertEqual(command_prefix("npm run dev"), "npm")
+        self.assertEqual(command_prefix("echo hello"), "echo")
         for value in ("npm run test && printf extra", "npm run test\nprintf extra",
                       "npm test | grep result", "npm test > output", "npm run $(printf test)",
                       "npm `printf test`", "env npm test", "git -C demo push", "SUDO npm test"):
             with self.subTest(value=value):
                 self.assertIsNone(command_prefix(value))
+
+    def test_unsafe_prefixes_cannot_be_saved_or_reused(self):
+        from gemini_bridge.command_policy import valid_prefixes, windows_prefix
+        for name in ("python", "python3", "node", "npm", "npx", "uv", "cargo", "ssh",
+                     "certutil", "git", "pytest", "echo.cmd", "echo.bat", "echo.ps1", "pwsh.exe"):
+            with self.subTest(name=name):
+                self.assertFalse(valid_prefixes([name]))
+                self.assertIsNone(windows_prefix(name))
+                self.assertIsNone(command_prefix(name + " test"))
+        for value in ("echo hi; pwd", "echo $HOME", 'echo "quoted"', "echo hi\n", "pwd extra"):
+            self.assertIsNone(command_prefix(value))
+            self.assertIsNone(windows_prefix(value))
+        with TemporaryDirectory() as name:
+            store = Store(Path(name) / "control.sqlite3")
+            with store.tx() as db:
+                db.execute("INSERT INTO policies VALUES (?,?,?,?)", ("link", "demo", 1,
+                           json.dumps({"commandAllowPrefixes": ["npm", "echo", "python"]})))
+                self.assertEqual(store.policy(db, "link", "demo")[1]["commandAllowPrefixes"], ["echo"])
 
     def test_approval_decisions_are_recorded_in_activity(self):
         cases = (
@@ -80,10 +98,10 @@ class CommandPolicyTests(unittest.TestCase):
                 ids = [store.enqueue(
                     db, "test", "link", "demo", "run_command", [name], "fixture", None,
                     {"command": cmd}, {"permissions": ["command"], "signature": []}, 1,
-                ) for cmd in ("npm run test", "npm run test && printf extra")]
+                ) for cmd in ("echo test", "npm run test")]
             items = {item["id"]: item for item in store.approvals()["items"]}
             self.assertEqual([o["decision"] for o in items[ids[0]]["allowOptions"]], ["allow_similar", "allow_all"])
-            self.assertEqual(items[ids[0]]["allowOptions"][0]["label"], "允许同类 (npm)")
+            self.assertEqual(items[ids[0]]["allowOptions"][0]["label"], "允许同类 (echo)")
             self.assertEqual([o["decision"] for o in items[ids[1]]["allowOptions"]], ["allow_all"])
             with self.assertRaisesRegex(Problem, "不能加入同类"):
                 store.decide(ids[1], "allow_similar", instance="test")
@@ -93,7 +111,7 @@ class CommandPolicyTests(unittest.TestCase):
                 rows = dict(db.execute("SELECT id,status FROM approvals"))
                 snapshot = json.loads(db.execute("SELECT snapshot FROM approvals WHERE id=?", (ids[0],)).fetchone()[0])
             self.assertEqual(version, 2)
-            self.assertEqual(updated, dict(policy, command="ask", commandAllowPrefixes=["npm"]))
+            self.assertEqual(updated, dict(policy, command="ask", commandAllowPrefixes=["echo"]))
             self.assertEqual(rows, {ids[0]: "approved", ids[1]: "stale"})
             self.assertEqual(snapshot["decision"], "allow_similar")
 
