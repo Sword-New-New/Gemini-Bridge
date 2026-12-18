@@ -12,6 +12,7 @@ from gemini_bridge.taskbar import (
     chip_label,
     draw_chip,
     fold,
+    foreground_hides_taskbar,
     service_issue,
     taskbar_reader,
 )
@@ -297,3 +298,42 @@ class TaskbarTest(unittest.TestCase):
             self.assertIsNotNone(restarted)
             self.assertEqual(restarted[-1], 340)
             self.assertEqual(from_handle_calls.count(tl_hwnd), 3)
+
+    def test_foreground_hides_taskbar_handles_zoomed_fullscreen_and_desktop(self):
+        monitor = (0, 0, 1536, 864)
+        bar = 100
+        self_hwnd = 200
+        gwl_style = -16
+        ws_caption = 0x00C00000
+        c = SimpleNamespace(GWL_STYLE=gwl_style, WS_CAPTION=ws_caption)
+
+        def check(fg, *, cls="Chrome_WidgetWin_1", rect=(0, 0, 1536, 864), zoomed=False, style=ws_caption, prev_chain=()):
+            chain = {}
+            for idx, item in enumerate(prev_chain):
+                chain[item] = prev_chain[idx + 1] if idx + 1 < len(prev_chain) else 0
+            gui = SimpleNamespace(
+                GetClassName=lambda h: cls if h == fg else "Shell_TrayWnd",
+                GetWindowRect=lambda h: rect,
+                GetWindowLong=lambda h, idx: style if idx == gwl_style else 0,
+                GetWindow=lambda h, cmd: chain.get(h, 0) if cmd == 3 else 0,
+            )
+            user = SimpleNamespace(IsZoomed=lambda _h: int(zoomed))
+            return foreground_hides_taskbar(fg, bar, monitor, self_hwnd, gui=gui, user=user, c=c)
+
+        # 1. Maximized browser entering fullscreen drops WS_CAPTION -> must hide.
+        self.assertTrue(check(301, rect=(-6, -6, 1542, 870), zoomed=True, style=0))
+        # 2. Maximized window covering monitor with caption, but stacked above taskbar -> must hide.
+        self.assertTrue(check(302, rect=(0, 0, 1536, 864), zoomed=True, style=ws_caption, prev_chain=(bar, 302)))
+        # 3. Normal maximized window above taskbar work area -> stays visible.
+        self.assertFalse(check(303, rect=(-6, -6, 1543, 823), zoomed=True, style=ws_caption, prev_chain=(bar, 303)))
+        # 4. Auto-hide taskbar raised above a maximized window -> stays visible.
+        self.assertFalse(check(304, rect=(0, 0, 1536, 864), zoomed=True, style=ws_caption, prev_chain=(304, bar)))
+        # 5. Non-maximized fullscreen window -> must hide.
+        self.assertTrue(check(305, rect=(0, 0, 1536, 864), zoomed=False, style=ws_caption))
+        # 6. Desktop, taskbar itself, and the capsule window -> stays visible.
+        self.assertFalse(check(306, cls="Progman", rect=(0, 0, 1536, 864), zoomed=False))
+        self.assertFalse(check(307, cls="WorkerW", rect=(0, 0, 1536, 864), zoomed=False))
+        self.assertFalse(check(bar, cls="Shell_TrayWnd", rect=(0, 0, 1536, 864), zoomed=False))
+        self.assertFalse(check(self_hwnd, cls="Chrome_WidgetWin_1", rect=(0, 0, 1536, 864), zoomed=False))
+        # 7. Fullscreen window on a secondary monitor -> stays visible on primary monitor.
+        self.assertFalse(check(308, rect=(1536, 0, 3072, 864), zoomed=True, style=0))

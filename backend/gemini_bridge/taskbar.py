@@ -490,6 +490,63 @@ class Peek:
         return self.progress < 1
 
 
+DESKTOP_CLASSES = frozenset({"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"})
+
+
+def _window_above_in_z_order(target_hwnd, reference_hwnd, get_window):
+    """Return True if target_hwnd sits above reference_hwnd in Win32 Z-order."""
+    if not target_hwnd or not reference_hwnd or target_hwnd == reference_hwnd or get_window is None:
+        return False
+    seen = set()
+    cur = reference_hwnd
+    for _ in range(256):
+        try:
+            cur = get_window(cur, 3)  # GW_HWNDPREV
+        except Exception:
+            return False
+        if not cur or cur in seen:
+            return False
+        if cur == target_hwnd:
+            return True
+        seen.add(cur)
+    return False
+
+
+def foreground_hides_taskbar(fg, bar, monitor, self_hwnd=0, *, gui=None, user=None, c=None):
+    """Return True when fg is a fullscreen window covering monitor rather than desktop or taskbar."""
+    if not fg or fg == bar or (self_hwnd and fg == self_hwnd):
+        return False
+    if gui is None:
+        import win32gui as gui
+    if c is None:
+        import win32con as c
+    if user is None:
+        user = ctypes.windll.user32
+    try:
+        if gui.GetClassName(fg) in DESKTOP_CLASSES:
+            return False
+        left, top, right, bottom = gui.GetWindowRect(fg)
+    except Exception:
+        return False
+    x, y, x2, y2 = monitor
+    if not (left <= x and top <= y and right >= x2 and bottom >= y2):
+        return False
+    try:
+        zoomed = bool(user.IsZoomed(ctypes.c_void_p(fg)))
+    except Exception:
+        zoomed = False
+    if not zoomed:
+        return True
+    try:
+        gwl_style = getattr(c, "GWL_STYLE", -16)
+        ws_caption = getattr(c, "WS_CAPTION", 0x00C00000)
+        if (gui.GetWindowLong(fg, gwl_style) & ws_caption) != ws_caption:
+            return True
+    except Exception:
+        pass
+    return _window_above_in_z_order(fg, bar, getattr(gui, "GetWindow", None))
+
+
 def taskbar_reader():
     import win32gui as gui
     import win32api
@@ -755,10 +812,8 @@ class TaskbarButton:
                     bar, rect, self.monitor, (pos, size), scale, light, apps = layout
                     fg = gui.GetForegroundWindow()
                     visible = gui.IsWindow(bar) and gui.GetWindowRect(bar) == rect
-                    if visible and fg and fg != bar and not user.IsZoomed(ctypes.c_void_p(fg)):
-                        left, t, r, b = gui.GetWindowRect(fg)
-                        x, y, x2, y2 = self.monitor
-                        visible = not (left <= x and t <= y and r >= x2 and b >= y2)
+                    if visible and foreground_hides_taskbar(fg, bar, self.monitor, hwnd, gui=gui, user=user, c=c):
+                        visible = False
                     visible = visible and self.monitor[1] <= pos[1] <= self.monitor[3] - size[1]
                 if visible:
                     mx, my = gui.GetCursorPos()
