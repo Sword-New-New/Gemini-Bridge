@@ -751,129 +751,146 @@ class TaskbarButton:
                 phase = None
                 outgoing = ""
                 visible = False
-                if layout:
-                    bar, rect, self.monitor, (pos, size), scale, light, apps = layout
-                    fg = gui.GetForegroundWindow()
-                    visible = gui.IsWindow(bar) and gui.GetWindowRect(bar) == rect
-                    if visible and fg and fg != bar and not user.IsZoomed(ctypes.c_void_p(fg)):
-                        left, t, r, b = gui.GetWindowRect(fg)
-                        x, y, x2, y2 = self.monitor
-                        visible = not (left <= x and t <= y and r >= x2 and b >= y2)
-                    visible = visible and self.monitor[1] <= pos[1] <= self.monitor[3] - size[1]
-                if visible:
-                    mx, my = gui.GetCursorPos()
-                    activity = self.activity
-                    online, count = self.state
-                    details = activity or (self.issue if not count else None)
-                    zh = self.zh
-                    content = roll.update(now, activity, count, zh, self.connected, enabled.value)
-                    label, status, phase, outgoing, progress, glow, _ = content
-                    if not count and not activity and details and details.get("clock"):
-                        label = ("重试 " if zh else "Retry ") + details["clock"]
-                        content = (label, "waiting", *content[2:])
-                    elif online and not self.connected and not status:
-                        label, status = ("等待连接" if zh else "Waiting"), "waiting"
-                        content = (label, status, *content[2:])
-                    available = max(0, (pos[0] - apps) / scale - 6) if size[0] > size[1] else 0
-                    hover = (
-                        pos[0] - reveal * scale <= mx < pos[0] + size[0] and pos[1] <= my < pos[1] + size[1]
-                    )
-                    idle = not details and not count and not self.pinned and not self.peek.progress
-                    target = float(hover and idle and enabled.value)
-                    zoom += (target - zoom) * (1 - math.exp(-22 * dt))
-                    if abs(zoom - target) < 0.01:
-                        zoom = target
-                    if zoom and enabled.value:
-                        gain = min(0.06 * zoom, max(0, (rect[3] - rect[1] - 2) / size[1] - 1),
-                                   available * scale / size[0])
-                        dw, dh = (round(v * gain) for v in size)
-                        pos = pos[0] - dw, pos[1] - dh // 2
-                        size = size[0] + dw, size[1] + dh
-                        scale *= 1 + gain
-                        available = max(0, available - dw / scale)
-                    # Ease the width home as the previous row clears the viewport.
-                    rows = (label, outgoing) if outgoing and progress < 0.56 else (label,)
-                    space = max(label_width(row, scale) for row in rows)
-                    goal = min(available, max(0, space + (49 if count else 35) - IDLE_WIDTH))
-                    prev = reveal
-                    if enabled.value and (velocity or goal != reveal):
-                        reveal, velocity = motion("flightAxis", reveal, velocity, goal, dt, goal < prev, True)
-                        if abs(goal - reveal) < 0.15 and abs(velocity) < 2:
-                            reveal, velocity = goal, 0
-                    elif not enabled.value:
-                        reveal, velocity, stretch, speed = goal, 0, 0, 0
-                    dx = (prev - reveal) / 2 if enabled.value else 0
-                    if dx:
-                        direction = 1 if dx > 0 else -1
-                    amount = 0
-                    if dx or speed or stretch:
-                        stretch, speed, amount = motion("liquidFrame", stretch, speed, dx, dt)
-                    delta = round(min(available, max(0, reveal)) * scale)
-                    pos, size = (pos[0] - delta, pos[1]), (size[0] + delta, size[1])
-                    key = (
-                        size,
-                        scale,
-                        light,
-                        online,
-                        count,
-                        hover or self.pinned,
-                        zh,
-                        amount,
-                        direction,
-                        *content,
-                    )
-                    if not hover:
-                        self.wait_for_leave = False
-                    if self.pinned and self.handoff is not None:
-                        # Keep the exact last frame visible until the drawer takes over.
-                        pass
-                    elif self.pinned:
-                        self.peek.hide()
-                    else:
-                        chip = (*pos, pos[0] + size[0], pos[1] + size[1])
-                        peeking = self.peek.update(
-                            hover and not self.wait_for_leave,
-                            now,
-                            dt,
-                            enabled.value,
-                            chip,
-                            rect,
-                            self.monitor,
+                try:
+                    if layout:
+                        bar, rect, self.monitor, (pos, size), scale, light, apps = layout
+                        fg = gui.GetForegroundWindow()
+                        visible = gui.IsWindow(bar) and gui.GetWindowRect(bar) == rect
+                        if visible and fg and fg != bar and not user.IsZoomed(ctypes.c_void_p(fg)):
+                            try:
+                                left, t, r, b = gui.GetWindowRect(fg)
+                            except gui.error:
+                                pass
+                            else:
+                                x, y, x2, y2 = self.monitor
+                                visible = not (left <= x and t <= y and r >= x2 and b >= y2)
+                        visible = visible and self.monitor[1] <= pos[1] <= self.monitor[3] - size[1]
+                    if visible:
+                        mx, my = gui.GetCursorPos()
+                        activity = self.activity
+                        online, count = self.state
+                        details = activity or (self.issue if not count else None)
+                        zh = self.zh
+                        content = roll.update(now, activity, count, zh, self.connected, enabled.value)
+                        label, status, phase, outgoing, progress, glow, _ = content
+                        if not count and not activity and details and details.get("clock"):
+                            label = ("重试 " if zh else "Retry ") + details["clock"]
+                            content = (label, "waiting", *content[2:])
+                        elif online and not self.connected and not status:
+                            label, status = ("等待连接" if zh else "Waiting"), "waiting"
+                            content = (label, status, *content[2:])
+                        available = max(0, (pos[0] - apps) / scale - 6) if size[0] > size[1] else 0
+                        hover = (
+                            pos[0] - reveal * scale <= mx < pos[0] + size[0] and pos[1] <= my < pos[1] + size[1]
+                        )
+                        idle = not details and not count and not self.pinned and not self.peek.progress
+                        target = float(hover and idle and enabled.value)
+                        zoom += (target - zoom) * (1 - math.exp(-22 * dt))
+                        if abs(zoom - target) < 0.01:
+                            zoom = target
+                        if zoom and enabled.value:
+                            gain = min(0.06 * zoom, max(0, (rect[3] - rect[1] - 2) / size[1] - 1),
+                                       available * scale / size[0])
+                            dw, dh = (round(v * gain) for v in size)
+                            pos = pos[0] - dw, pos[1] - dh // 2
+                            size = size[0] + dw, size[1] + dh
+                            scale *= 1 + gain
+                            available = max(0, available - dw / scale)
+                        # Ease the width home as the previous row clears the viewport.
+                        rows = (label, outgoing) if outgoing and progress < 0.56 else (label,)
+                        space = max(label_width(row, scale) for row in rows)
+                        goal = min(available, max(0, space + (49 if count else 35) - IDLE_WIDTH))
+                        prev = reveal
+                        if enabled.value and (velocity or goal != reveal):
+                            reveal, velocity = motion("flightAxis", reveal, velocity, goal, dt, goal < prev, True)
+                            if abs(goal - reveal) < 0.15 and abs(velocity) < 2:
+                                reveal, velocity = goal, 0
+                        elif not enabled.value:
+                            reveal, velocity, stretch, speed = goal, 0, 0, 0
+                        dx = (prev - reveal) / 2 if enabled.value else 0
+                        if dx:
+                            direction = 1 if dx > 0 else -1
+                        amount = 0
+                        if dx or speed or stretch:
+                            stretch, speed, amount = motion("liquidFrame", stretch, speed, dx, dt)
+                        delta = round(min(available, max(0, reveal)) * scale)
+                        pos, size = (pos[0] - delta, pos[1]), (size[0] + delta, size[1])
+                        key = (
+                            size,
                             scale,
                             light,
-                            (online, count),
+                            online,
+                            count,
+                            hover or self.pinned,
                             zh,
-                            details,
-                            (mx, my),
+                            amount,
+                            direction,
+                            *content,
                         )
-                    if frame != (key, pos):
-                        if not (status or outgoing or hover or self.pinned or amount or delta) and glow == 1:
-                            image = idle_frame(size, scale, light, online, phase)
+                        if not hover:
+                            self.wait_for_leave = False
+                        if self.pinned and self.handoff is not None:
+                            # Keep the exact last frame visible until the drawer takes over.
+                            pass
+                        elif self.pinned:
+                            self.peek.hide()
                         else:
-                            image = draw_chip(*key)
-                        paint_layer(hwnd, image, pos)
-                        frame = key, pos
-                    self.dot_center = chip_dot((*pos, pos[0] + size[0], pos[1] + size[1]), scale)
-                    if (
-                        not gui.IsWindowVisible(hwnd)
-                        or gui.GetAncestor(
-                            gui.WindowFromPoint((pos[0] + size[0] // 2, pos[1] + size[1] // 2)), 2
-                        )
-                        == bar
-                    ):
-                        gui.SetWindowPos(
-                            hwnd,
-                            c.HWND_TOPMOST,
-                            *pos,
-                            0,
-                            0,
-                            c.SWP_NOACTIVATE | c.SWP_NOSIZE | c.SWP_SHOWWINDOW,
-                        )
-                else:
+                            chip = (*pos, pos[0] + size[0], pos[1] + size[1])
+                            peeking = self.peek.update(
+                                hover and not self.wait_for_leave,
+                                now,
+                                dt,
+                                enabled.value,
+                                chip,
+                                rect,
+                                self.monitor,
+                                scale,
+                                light,
+                                (online, count),
+                                zh,
+                                details,
+                                (mx, my),
+                            )
+                        if frame != (key, pos):
+                            if not (status or outgoing or hover or self.pinned or amount or delta) and glow == 1:
+                                image = idle_frame(size, scale, light, online, phase)
+                            else:
+                                image = draw_chip(*key)
+                            paint_layer(hwnd, image, pos)
+                            frame = key, pos
+                        self.dot_center = chip_dot((*pos, pos[0] + size[0], pos[1] + size[1]), scale)
+                        if (
+                            not gui.IsWindowVisible(hwnd)
+                            or gui.GetAncestor(
+                                gui.WindowFromPoint((pos[0] + size[0] // 2, pos[1] + size[1] // 2)), 2
+                            )
+                            == bar
+                        ):
+                            gui.SetWindowPos(
+                                hwnd,
+                                c.HWND_TOPMOST,
+                                *pos,
+                                0,
+                                0,
+                                c.SWP_NOACTIVATE | c.SWP_NOSIZE | c.SWP_SHOWWINDOW,
+                            )
+                    else:
+                        self.dot_center = None
+                        self.peek.hide()
+                        if gui.IsWindowVisible(hwnd):
+                            gui.ShowWindow(hwnd, c.SW_HIDE)
+                except (gui.error, OSError):
+                    log.debug("Transient Win32 error in taskbar loop", exc_info=True)
+                    layout = frame = None
+                    visible = False
                     self.dot_center = None
-                    self.peek.hide()
-                    if gui.IsWindowVisible(hwnd):
-                        gui.ShowWindow(hwnd, c.SW_HIDE)
+                    check = now + 0.6
+                    try:
+                        self.peek.hide()
+                        if gui.IsWindowVisible(hwnd):
+                            gui.ShowWindow(hwnd, c.SW_HIDE)
+                    except (gui.error, OSError):
+                        pass
                 notifying = False
                 if self.notifications:
                     try:

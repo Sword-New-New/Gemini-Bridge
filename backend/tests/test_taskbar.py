@@ -297,3 +297,116 @@ class TaskbarTest(unittest.TestCase):
             self.assertIsNotNone(restarted)
             self.assertEqual(restarted[-1], 340)
             self.assertEqual(from_handle_calls.count(tl_hwnd), 3)
+
+    def test_taskbar_loop_survives_transient_win32_errors_and_recovers(self):
+        from gemini_bridge.taskbar import TaskbarButton
+
+        class FakeWin32Error(Exception):
+            pass
+
+        bar_hwnd = 100
+        fg_hwnd = 200
+        chip_hwnd = 300
+        peek_hwnd = 301
+        created = [chip_hwnd, peek_hwnd]
+        bar_rect = (0, 1040, 1920, 1080)
+        monitor = (0, 0, 1920, 1080)
+        layout = (bar_hwnd, bar_rect, monitor, ((1600, 1046), (76, 28)), 1.0, False, 500)
+
+        ticks = 0
+        button = None
+        painted = []
+        shown = []
+
+        fake_gui = types.ModuleType("win32gui")
+        fake_gui.error = FakeWin32Error
+        fake_gui.WNDCLASS = lambda: SimpleNamespace()
+        fake_gui.LoadCursor = lambda *_a: 1
+        fake_gui.RegisterClass = lambda *_a: 1
+        fake_gui.CreateWindowEx = lambda *_a: created.pop(0)
+        fake_gui.DestroyWindow = lambda *_a: None
+        fake_gui.UnregisterClass = lambda *_a: None
+        fake_gui.PumpWaitingMessages = lambda: 0
+        fake_gui.IsWindow = lambda h: h == bar_hwnd
+        fake_gui.IsWindowVisible = lambda h: False
+        fake_gui.ShowWindow = lambda *_a: None
+        fake_gui.GetForegroundWindow = lambda: fg_hwnd
+        fake_gui.WindowFromPoint = lambda _pt: bar_hwnd
+        fake_gui.GetAncestor = lambda h, _f: h
+        fake_gui.SetWindowPos = lambda h, *_a: shown.append(h)
+
+        def get_window_rect(h):
+            if h == bar_hwnd:
+                return bar_rect
+            if h == fg_hwnd and ticks == 2:
+                raise FakeWin32Error(1400, "GetWindowRect", "Invalid window handle.")
+            return (100, 100, 800, 600)
+
+        def get_cursor_pos():
+            if ticks == 1:
+                raise FakeWin32Error(5, "GetCursorPos", "Access is denied.")
+            return (10, 10)
+
+        fake_gui.GetWindowRect = get_window_rect
+        fake_gui.GetCursorPos = get_cursor_pos
+
+        fake_api = types.ModuleType("win32api")
+        fake_api.GetModuleHandle = lambda _x: 1
+
+        fake_con = types.ModuleType("win32con")
+        for idx, name in enumerate(
+            (
+                "IDC_HAND", "WS_EX_LAYERED", "WS_EX_TOOLWINDOW", "WS_EX_TOPMOST",
+                "WS_POPUP", "SS_NOTIFY", "VK_LBUTTON", "HWND_TOPMOST",
+                "SWP_NOACTIVATE", "SWP_NOSIZE", "SWP_SHOWWINDOW", "SW_HIDE", "QS_ALLINPUT",
+            ),
+            1,
+        ):
+            setattr(fake_con, name, idx)
+
+        def wait_fn(*_a):
+            nonlocal ticks
+            if ticks >= 2:
+                button.stop()
+            return 0
+
+        fake_user32 = SimpleNamespace(
+            SetThreadDpiAwarenessContext=lambda _v: None,
+            SystemParametersInfoW=lambda *_a: 1,
+            GetAsyncKeyState=lambda _k: 0,
+            IsZoomed=lambda _h: 0,
+            MsgWaitForMultipleObjects=wait_fn,
+        )
+        fake_ctypes = SimpleNamespace(
+            c_void_p=lambda v: v,
+            c_int=lambda v: SimpleNamespace(value=v),
+            byref=lambda v: v,
+            windll=SimpleNamespace(
+                user32=fake_user32,
+                dwmapi=SimpleNamespace(DwmFlush=lambda: 1),
+            ),
+        )
+
+        def fake_read():
+            nonlocal ticks
+            ticks += 1
+            return layout
+
+        fallback = Mock()
+        button = TaskbarButton(lambda: [], fallback)
+        fake_times = iter([10.0, 10.0, 10.7, 11.4, 12.1])
+
+        with (
+            patch.dict(sys.modules, {"win32gui": fake_gui, "win32api": fake_api, "win32con": fake_con}),
+            patch("gemini_bridge.taskbar.ctypes", fake_ctypes),
+            patch("gemini_bridge.taskbar.taskbar_reader", return_value=fake_read),
+            patch("gemini_bridge.taskbar.time.monotonic", side_effect=lambda: next(fake_times, 15.0)),
+            patch("gemini_bridge.taskbar.draw_chip", return_value="img"),
+            patch("gemini_bridge.taskbar.idle_frame", return_value="img"),
+            patch("gemini_bridge.taskbar.paint_layer", side_effect=lambda h, img, pos: painted.append((h, pos))),
+        ):
+            button.run()
+
+        fallback.assert_not_called()
+        self.assertGreaterEqual(len(painted), 1)
+        self.assertIn(chip_hwnd, shown)
