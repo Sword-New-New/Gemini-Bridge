@@ -1481,6 +1481,31 @@ html[data-drawer] .desktop-collapse-trigger { pointer-events:none; }
   margin-left: auto;
 }
 
+.project-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+}
+
+.project-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  color: var(--ink);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.project-rename-input:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
 /* 活动列表 */
 .activity-item {
   background: var(--surface);

@@ -23,9 +23,9 @@ from . import __version__
 from .i18n import t
 from .reply_cli import add_reply_arguments, submit_reply
 from .settings import port_number, read_json, state_dir, state_lock, validate_origin, write_json
+from .workspace_admin import NAME
 
 EMPTY = {"default": None, "projects": {}}
-NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 TUNNEL_URL = re.compile(
     rb"https://(?!api\.trycloudflare\.com\b)[a-z0-9-]+\.trycloudflare\.com(?![/:a-zA-Z0-9._-])"
 )
@@ -64,17 +64,24 @@ def registered_tasks(path):
 
 def edit_projects(directory, args):
     from .files import build_path_guard
-    from .workspace_admin import registered_workspace, revoke_workspace_access, workspace_name, workspace_root
+    from .workspace_admin import (
+        derive_workspace_name,
+        registered_workspace,
+        rename_workspace_records,
+        revoke_workspace_access,
+        workspace_root,
+    )
 
     registry = config(directory)
     projects = registry["projects"]
+    renamed_from = None
     if args.command == "add":
         guard, protected = build_path_guard(None if os.name == "nt" else Path("/"), directory)
         if os.name == "nt":
             from .platform_files import validate_windows_path
             validate_windows_path(args.path)
         root = workspace_root(str(args.path.expanduser().absolute()), guard, protected, directory=directory)
-        name = args.name or workspace_name(root) or "project"
+        name = args.name or derive_workspace_name(root, projects)
         if not NAME.fullmatch(name):
             raise ValueError(t("workspace.id_format", directory=directory))
         if name in projects and not args.replace:
@@ -88,6 +95,24 @@ def edit_projects(directory, args):
         }
         if args.default or registry["default"] is None:
             registry["default"] = name
+    elif args.command == "rename":
+        old_name = args.old_name
+        name = args.new_name
+        if not NAME.fullmatch(old_name):
+            raise ValueError(t("workspace.invalid_id", directory=directory))
+        if not NAME.fullmatch(name):
+            raise ValueError(t("workspace.id_format", directory=directory))
+        if old_name not in projects:
+            raise ValueError(t("workspace.not_found", directory=directory, project_id=old_name))
+        if name == old_name:
+            return name
+        if name in projects:
+            raise ValueError(t("workspace.id_conflict", directory=directory))
+        registry["projects"] = {(name if k == old_name else k): v for k, v in projects.items()}
+        if registry["default"] == old_name:
+            registry["default"] = name
+        reset_access = False
+        renamed_from = old_name
     else:
         name = args.name
         if name not in projects:
@@ -98,12 +123,15 @@ def edit_projects(directory, args):
             registry["default"] = next(iter(projects), None)
     # Removed IDs, including ones left behind by older versions, must start fresh.
     control_path = directory / "control.sqlite3"
-    if reset_access and control_path.is_file():
+    if (reset_access or renamed_from) and control_path.is_file():
         from .control_store import Store
         try:
             store = Store(control_path)
             with store.tx() as db:
-                revoke_workspace_access(store, db, name)
+                if renamed_from:
+                    rename_workspace_records(store, db, renamed_from, name)
+                else:
+                    revoke_workspace_access(store, db, name)
         except sqlite3.Error as exc:
             raise ValueError(t("desktop.workspace_revoke_failed", directory=directory, name=name, detail=exc)) from exc
     write_json(directory / "projects.json", registry)
@@ -876,6 +904,9 @@ def main(argv=None):
     add.add_argument("--replace", action="store_true")
     add.add_argument("--tasks-file", type=Path)
     commands.add_parser("remove", help="Unregister a project").add_argument("name")
+    rename_cmd = commands.add_parser("rename", help="Rename a registered project")
+    rename_cmd.add_argument("old_name")
+    rename_cmd.add_argument("new_name")
     commands.add_parser("projects", help="List registered projects")
     commands.add_parser("approve", help="Approve the OAuth link code shown in your browser").add_argument("code")
     install = commands.add_parser("install-host", help="Register the user-level browser native host")

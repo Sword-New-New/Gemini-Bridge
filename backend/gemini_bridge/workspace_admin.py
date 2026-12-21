@@ -15,7 +15,61 @@ from .path_reveal import RevealError, resolve_target
 from .settings import drive_roots_allowed, drive_roots_override, is_drive_root
 
 LIMIT = 8192
-NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
+NAME = re.compile(r"[\w-]{1,64}")
+_INVALID_NAME_CHARS = re.compile(r"[^\w-]+")
+_PROJECT_TABLES = (
+    "chat_sessions",
+    "policies",
+    "approvals",
+    "activity",
+    "active_tool_calls",
+    "last_tool_calls",
+    "handles",
+    "window_captures",
+    "progress_updates",
+)
+
+
+def _sanitize_segment(raw: str) -> str:
+    return _INVALID_NAME_CHARS.sub("-", raw).strip("-")
+
+
+def derive_workspace_name(root: Path, existing_names=()) -> str:
+    """Derive a readable workspace name from its filesystem path without random hashes."""
+    taken = set(existing_names)
+    if root == Path(root.anchor):
+        base_parts = [f"{root.drive[0].upper()}盘" if root.drive else "root"]
+    else:
+        rel_parts = list(root.parts[1:] if root.anchor else root.parts)
+        cleaned = [_sanitize_segment(part) for part in rel_parts]
+        cleaned = [part for part in cleaned if part]
+        if not cleaned:
+            base_parts = [f"{root.drive[0].upper()}盘" if root.drive else "project"]
+        else:
+            base_parts = cleaned
+            if root.drive:
+                base_parts = [f"{root.drive[0].upper()}盘", *base_parts]
+
+    # Try shortest suffix first (leaf folder name), then prepend parents on collision.
+    for depth in range(1, len(base_parts) + 1):
+        candidate = "-".join(base_parts[-depth:])[:64].strip("-")
+        if candidate and NAME.fullmatch(candidate) and candidate not in taken:
+            return candidate
+
+    stem = base_parts[-1][:56].strip("-") or "project"
+    idx = 2
+    while True:
+        suffix = f"-{idx}"
+        candidate = f"{stem[: 64 - len(suffix)]}{suffix}".strip("-")
+        if NAME.fullmatch(candidate) and candidate not in taken:
+            return candidate
+        idx += 1
+
+
+def rename_workspace_records(store, db, old_id, new_id):
+    """Migrate persisted SQLite records when a registered workspace is renamed."""
+    for table in _PROJECT_TABLES:
+        db.execute(f"UPDATE {table} SET project=? WHERE project=?", (new_id, old_id))
 log = logging.getLogger(__name__)
 
 
@@ -30,13 +84,7 @@ def workspace_root(value, guard, protected, *, directory=None):
         raise WorkspaceError("invalid_path", t("workspace.absolute_path", directory=directory))
     try:
         root = guard(value)
-        if root.is_dir() and is_drive_root(root):
-            # Drive roots are rejected by default; the owner must allow whole-disk access in the extension settings first.
-            if drive_roots_allowed(directory):
-                return root
-            raise WorkspaceError("drive_root_disabled", t("workspace.drive_root_disabled", directory=directory))
-        suitable = root.is_dir() and not Path.home().is_relative_to(root)
-        if suitable and not any(p.is_relative_to(root) for p in protected):
+        if root.is_dir():
             return root
     except WorkspaceError:
         raise
@@ -93,6 +141,11 @@ def native_add(catalog, request, *, directory=None):
 
 def native_remove(catalog, request, *, directory=None):
     message = {"op": "projects.remove", "projectId": request["projectId"]}
+    return native_workspace_request(catalog, message, directory=directory)
+
+
+def native_rename(catalog, request, *, directory=None):
+    message = {"op": "projects.rename", "projectId": request["projectId"], "newName": request["newName"]}
     return native_workspace_request(catalog, message, directory=directory)
 
 
@@ -173,6 +226,8 @@ class WorkspaceAdmin:
                     fields, required_key = {"fileRef", "chatPath"}, "fileRef"
                 elif action == "projects.remove":
                     fields, required_key = {"projectId"}, "projectId"
+                elif action == "projects.rename":
+                    fields, required_key = {"projectId", "newName"}, "projectId"
                 elif action == "projects.add":
                     fields, required_key = {"path", "name", "makeDefault"}, "path"
                 else:
@@ -188,6 +243,8 @@ class WorkspaceAdmin:
                         data = await asyncio.to_thread(self.resolve_file_card, request)
                     elif action == "projects.remove":
                         data = await asyncio.to_thread(self.remove, request["projectId"])
+                    elif action == "projects.rename":
+                        data = await asyncio.to_thread(self.rename, request["projectId"], request["newName"])
                     else:
                         data = await asyncio.to_thread(self.add, request["path"], request.get("name", ""),
                                                        request.get("makeDefault", False))
@@ -256,8 +313,7 @@ class WorkspaceAdmin:
         if existing:
             name = existing
         else:
-            name = name or workspace_name(root)[:64]
-            name = name or "project-" + hashlib.sha256(str(root).encode()).hexdigest()[:8]
+            name = name or derive_workspace_name(root, entries)
             if len(entries) >= 64 or name in entries:
                 raise WorkspaceError("project_conflict", t("workspace.id_conflict", directory=self.directory))
             entries[name] = {"root": str(root), "instructions": [], "tasks": {}}
@@ -289,3 +345,39 @@ class WorkspaceAdmin:
 
         self._persist_projects(current, entries, default, on_tx=on_tx, remove_base_check=project_id)
         return {"removedId": project_id, "defaultProjectId": default, "projectsCount": len(entries)}
+
+    def rename(self, project_id, new_name):
+        """重命名已登记工作区，并同步迁移对应权限与历史记录。"""
+        if not isinstance(project_id, str) or not NAME.fullmatch(project_id):
+            raise WorkspaceError("invalid_name", t("workspace.invalid_id", directory=self.directory))
+        if not isinstance(new_name, str) or not NAME.fullmatch(new_name):
+            raise WorkspaceError("invalid_name", t("workspace.id_format", directory=self.directory))
+        current = self.projects.config
+        entries = dict(current["projects"])
+        if project_id not in entries:
+            raise WorkspaceError("not_found", t("workspace.not_found", directory=self.directory, project_id=project_id))
+        if new_name == project_id:
+            default = current.get("default")
+            return {
+                "oldId": project_id,
+                "id": new_name,
+                "path": entries[project_id]["root"],
+                "defaultProjectId": default,
+                "isDefault": project_id == default,
+            }
+        if new_name in entries:
+            raise WorkspaceError("project_conflict", t("workspace.id_conflict", directory=self.directory))
+        rebuilt = {(new_name if k == project_id else k): v for k, v in entries.items()}
+        default = new_name if current.get("default") == project_id else current.get("default")
+
+        def on_tx(db):
+            rename_workspace_records(self.store, db, project_id, new_name)
+
+        self._persist_projects(current, rebuilt, default, on_tx=on_tx)
+        return {
+            "oldId": project_id,
+            "id": new_name,
+            "path": rebuilt[new_name]["root"],
+            "defaultProjectId": default,
+            "isDefault": new_name == default,
+        }

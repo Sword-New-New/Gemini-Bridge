@@ -1102,6 +1102,40 @@ class DesktopBridgeApi:
                 return {"ok": False, "error": t("desktop.remove_workspace_error", directory=directory, detail=exc)}
         return {"ok": False, "error": error.get("message") or t("desktop.remove_workspace_failed", directory=directory)}
 
+    def rename_project(self, project_id: str, new_name: str) -> dict:
+        """重命名已登记工作区（服务在线时热更新，离线时直接更新 projects.json 与控制库）。"""
+        directory = self.directory
+        cleaned_old = (project_id or "").strip()
+        cleaned_new = (new_name or "").strip()
+        if not cleaned_old:
+            return {"ok": False, "error": t("desktop.no_workspace_selected", directory=directory)}
+        if not cleaned_new:
+            return {"ok": False, "error": t("desktop.no_new_workspace_name", directory=directory)}
+        reply = self.dispatch(
+            {"v": 1, "op": "projects.rename", "projectId": cleaned_old, "newName": cleaned_new}
+        )
+        if reply.get("ok"):
+            return {"ok": True, **(reply.get("data") or {})}
+        error = reply.get("error", {})
+        if error.get("code") == "unavailable":
+            from .cli import config as read_projects_config, edit_projects
+
+            args = SimpleNamespace(command="rename", old_name=cleaned_old, new_name=cleaned_new)
+            try:
+                with state_lock(directory):
+                    edit_projects(directory, args)
+                    latest = read_projects_config(directory)
+                return {
+                    "ok": True,
+                    "oldId": cleaned_old,
+                    "id": cleaned_new,
+                    "defaultProjectId": latest.get("default"),
+                    "isDefault": latest.get("default") == cleaned_new,
+                }
+            except (ValueError, OSError) as exc:
+                return {"ok": False, "error": t("desktop.rename_workspace_error", directory=directory, detail=exc)}
+        return {"ok": False, "error": error.get("message") or t("desktop.rename_workspace_failed", directory=directory)}
+
     def pick_folder_and_add(self) -> dict:
         if self._window is None:
             return {"ok": False, "error": t("desktop.window_not_ready", directory=self.directory)}

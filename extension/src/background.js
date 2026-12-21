@@ -7,6 +7,7 @@ import {
   chatTicket,
   pickWorkspaceDirectory,
   removeWorkspace,
+  renameWorkspace,
   resolveFileCard,
   revealFileCard,
   revealPath,
@@ -319,6 +320,8 @@ async function handleOperation(message, sender) {
       return addWorkspace(message.path, message.name, message.makeDefault);
     case "projects.remove":
       return removeWorkspace(message.projectId);
+    case "projects.rename":
+      return renameWorkspace(message.projectId, message.newName);
     case "policy.save":
       return saveProjectPolicy(message.projectId, message.policy, message.revision);
     case "approvals.list":

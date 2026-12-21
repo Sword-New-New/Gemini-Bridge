@@ -1122,7 +1122,8 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   min-width: 0;
 }
 
-.gb-proj-del-btn {
+.gb-proj-del-btn,
+.gb-proj-edit-btn {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -1138,7 +1139,14 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   transition: background-color 0.12s ease, color 0.12s ease, opacity 0.12s ease;
 }
 .gb-proj-row:hover .gb-proj-del-btn,
-.gb-proj-del-btn:focus-visible {
+.gb-proj-row:hover .gb-proj-edit-btn,
+.gb-proj-del-btn:focus-visible,
+.gb-proj-edit-btn:focus-visible {
+  opacity: 1;
+}
+.gb-proj-edit-btn:hover:not(:disabled) {
+  background: var(--bg-elev);
+  color: var(--ink);
   opacity: 1;
 }
 .gb-proj-del-btn:hover:not(:disabled) {
@@ -1146,10 +1154,48 @@ button:disabled { cursor: not-allowed; opacity: 0.42; }
   color: var(--danger);
   opacity: 1;
 }
-.gb-proj-del-btn:disabled {
+.gb-proj-del-btn:disabled,
+.gb-proj-edit-btn:disabled {
   opacity: 0.38;
   cursor: wait;
 }
+
+.gb-proj-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 4px 6px;
+  border-radius: 8px;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+}
+.gb-proj-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--ink);
+  font-size: 11.5px;
+}
+.gb-proj-rename-input:focus {
+  outline: none;
+  border-color: var(--cobalt-ink);
+}
+.gb-proj-rename-ok {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--cobalt-ink);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 560;
+}
+.gb-proj-rename-ok:disabled { opacity: 0.55; cursor: wait; }
 
 .gb-proj-confirm-row {
   display: flex;
@@ -5715,9 +5761,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     // 添加工作区表单状态：{ path: string, name: string, makeDefault: boolean, submitting: boolean, error: string } | null
     workspaceAddForm: null,
-    // 移除工作区二次确认/提交状态
+    // 移除/重命名工作区状态
     removingProjectConfirmId: null,
     removingProjectId: null,
+    renamingProjectId: null,
+    renamingProjectDraft: "",
+    renamingProjectSaving: false,
 
     preferredConnectionId: transport.preferredConnectionId ?? "",
     selectedConnectionId: "",
@@ -7190,6 +7239,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Boolean(dash?.capabilities?.workspaceRemove) && typeof transport.removeWorkspace === "function";
   }
 
+  function canRenameWorkspace(dash = state.dashboard) {
+    return Boolean(dash?.capabilities?.workspaceRename) && typeof transport.renameWorkspace === "function";
+  }
+
   function openWorkspaceAddForm() {
     const dash = state.dashboard;
     if (!canAddWorkspace(dash)) return;
@@ -7367,6 +7420,41 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       state.removingProjectId = null;
       renderTop();
       showToast(err?.message || tr("overlay.wsRemoveFailed"), "error");
+    }
+  }
+
+  async function confirmRenameWorkspace(projectId, nextNameRaw) {
+    const oldId = String(projectId ?? "").trim();
+    const newId = String(nextNameRaw ?? state.renamingProjectDraft ?? "").trim();
+    if (!oldId || !newId || state.renamingProjectSaving || !canRenameWorkspace(state.dashboard)) {
+      if (!newId) showToast(tr("overlay.wsRenameFailed"), "error");
+      return;
+    }
+    state.renamingProjectSaving = true;
+    renderTop();
+    try {
+      const res = await transport.renameWorkspace(oldId, newId);
+      if (destroyed) return;
+      const finalId = typeof res?.id === "string" && res.id ? res.id : newId;
+      state.renamingProjectId = null;
+      state.renamingProjectDraft = "";
+      state.renamingProjectSaving = false;
+      if (state.selectedProjectId === oldId) {
+        state.selectedProjectId = finalId;
+      }
+      await refreshAll(true, false);
+      if (destroyed) return;
+      if (state.dashboard?.projects?.some((p) => p.id === finalId)) {
+        state.selectedProjectId = finalId;
+        syncPolicySelection(true);
+        renderAll();
+      }
+      showToast(tr("overlay.wsRenamed", { id: finalId }));
+    } catch (err) {
+      if (destroyed) return;
+      state.renamingProjectSaving = false;
+      renderTop();
+      showToast(err?.message || tr("overlay.wsRenameFailed"), "error");
     }
   }
 
@@ -9903,6 +9991,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const allowWorkspaceAdd = canAddWorkspace(dash);
     const allowWorkspaceRemove = canRemoveWorkspace(dash);
+    const allowWorkspaceRename = canRenameWorkspace(dash);
     const curSessForHeader = currentChatSession(dash);
     const canUnbindSessionProj = Boolean(
       curSessForHeader?.project &&
@@ -9914,7 +10003,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         dash &&
         dash.service?.state === "ready" &&
         (dash.projects.length > 1 ||
-          (dash.projects.length === 1 && (allowWorkspaceAdd || allowWorkspaceRemove || canUnbindSessionProj)))
+          (dash.projects.length === 1 &&
+            (allowWorkspaceAdd || allowWorkspaceRemove || allowWorkspaceRename || canUnbindSessionProj)))
     );
 
     if (hasInteractiveProjectMenu) {
@@ -9946,6 +10036,67 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         for (const p of dash.projects) {
           const selected = p.id === state.selectedProjectId;
           const boundToSession = Boolean(curSessForMenu?.project && curSessForMenu.project === p.id);
+          const renamingThis = allowWorkspaceRename && state.renamingProjectId === p.id;
+          const savingRenameThis = renamingThis && Boolean(state.renamingProjectSaving);
+          if (renamingThis) {
+            const renameInput = el("input", {
+              type: "text",
+              class: "gb-proj-rename-input",
+              maxlength: "64",
+              disabled: savingRenameThis,
+              placeholder: tr("overlay.renameWsPlaceholder"),
+              "aria-label": tr("overlay.renameWsBtnAria", { id: p.id }),
+              value: state.renamingProjectDraft ?? p.id,
+            });
+            renameInput.addEventListener("click", (ev) => ev.stopPropagation());
+            renameInput.addEventListener("input", () => {
+              state.renamingProjectDraft = renameInput.value;
+            });
+            renameInput.addEventListener("keydown", (ev) => {
+              ev.stopPropagation();
+              if (ev.key === "Enter" && !ev.isComposing) {
+                ev.preventDefault();
+                confirmRenameWorkspace(p.id, renameInput.value);
+              } else if (ev.key === "Escape") {
+                ev.preventDefault();
+                if (!state.renamingProjectSaving) {
+                  state.renamingProjectId = null;
+                  state.renamingProjectDraft = "";
+                  renderTop();
+                }
+              }
+            });
+            const saveBtn = el("button", {
+              type: "button",
+              class: "gb-proj-rename-ok",
+              disabled: savingRenameThis,
+              text: tr("overlay.saveRename"),
+            });
+            saveBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              confirmRenameWorkspace(p.id, renameInput.value);
+            });
+            const cancelBtn = el("button", {
+              type: "button",
+              class: "gb-proj-confirm-cancel",
+              disabled: savingRenameThis,
+              text: tr("overlay.cancel"),
+            });
+            cancelBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              state.renamingProjectId = null;
+              state.renamingProjectDraft = "";
+              renderTop();
+            });
+            menu.append(el("div", { class: "gb-proj-rename-row" }, [renameInput, saveBtn, cancelBtn]));
+            queueMicrotask(() => {
+              if (renameInput.isConnected && topShadow.activeElement !== renameInput) {
+                renameInput.focus();
+                renameInput.select();
+              }
+            });
+            continue;
+          }
           const confirmingThis = allowWorkspaceRemove && state.removingProjectConfirmId === p.id;
           const busyRemovingThis = state.removingProjectId === p.id;
           if (confirmingThis) {
@@ -10016,28 +10167,56 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             submitSessionProject(p.id);
           });
 
-          if (!allowWorkspaceRemove) {
+          if (!allowWorkspaceRemove && !allowWorkspaceRename) {
             menu.append(item);
           } else {
-            const delBtn = el(
-              "button",
-              {
-                type: "button",
-                class: "gb-proj-del-btn",
-                "data-action": "request-workspace-remove",
-                "data-project-id": p.id,
-                disabled: Boolean(state.removingProjectId),
-                title: tr("overlay.removeWsBtnTitle", { id: p.id }),
-                "aria-label": tr("overlay.removeWsBtnAria", { id: p.id }),
-              },
-              [svgIcon("trash", 12)]
-            );
-            delBtn.addEventListener("click", (ev) => {
-              ev.stopPropagation();
-              state.removingProjectConfirmId = p.id;
-              renderTop();
-            });
-            menu.append(el("div", { class: "gb-proj-row" }, [item, delBtn]));
+            const rowNodes = [item];
+            if (allowWorkspaceRename) {
+              const editBtn = el(
+                "button",
+                {
+                  type: "button",
+                  class: "gb-proj-edit-btn",
+                  "data-action": "request-workspace-rename",
+                  "data-project-id": p.id,
+                  disabled: Boolean(state.removingProjectId || state.renamingProjectSaving),
+                  title: tr("overlay.renameWsBtnTitle", { id: p.id }),
+                  "aria-label": tr("overlay.renameWsBtnAria", { id: p.id }),
+                },
+                [svgIcon("edit", 12)]
+              );
+              editBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                state.removingProjectConfirmId = null;
+                state.renamingProjectId = p.id;
+                state.renamingProjectDraft = p.id;
+                renderTop();
+              });
+              rowNodes.push(editBtn);
+            }
+            if (allowWorkspaceRemove) {
+              const delBtn = el(
+                "button",
+                {
+                  type: "button",
+                  class: "gb-proj-del-btn",
+                  "data-action": "request-workspace-remove",
+                  "data-project-id": p.id,
+                  disabled: Boolean(state.removingProjectId),
+                  title: tr("overlay.removeWsBtnTitle", { id: p.id }),
+                  "aria-label": tr("overlay.removeWsBtnAria", { id: p.id }),
+                },
+                [svgIcon("trash", 12)]
+              );
+              delBtn.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                state.renamingProjectId = null;
+                state.removingProjectConfirmId = p.id;
+                renderTop();
+              });
+              rowNodes.push(delBtn);
+            }
+            menu.append(el("div", { class: "gb-proj-row" }, rowNodes));
           }
         }
         if (canUnbindSessionProj) {
@@ -14142,6 +14321,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             workspaceAdd: Boolean(caps.workspaceAdd),
             workspacePick: Boolean(caps.workspacePick),
             workspaceRemove: Boolean(caps.workspaceRemove),
+            workspaceRename: Boolean(caps.workspaceRename),
             pathReveal: Boolean(caps.pathReveal),
             fileCards: Boolean(caps.fileCards),
             sessionTickets: Boolean(caps.sessionTickets),
@@ -14162,7 +14342,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         });
         if (!silent || nextSig !== lastSilentSig) {
           lastSilentSig = nextSig;
-          if (silent && state.workspaceAddForm) {
+          if (silent && (state.workspaceAddForm || state.renamingProjectId)) {
             renderBottom();
           } else if (
             silent &&

@@ -188,6 +188,24 @@ export async function removeWorkspace(projectId) {
   return request("projects.remove", { projectId: pid });
 }
 
+export async function renameWorkspace(projectId, newName) {
+  const pid = String(projectId ?? "").trim();
+  const next = String(newName ?? "").trim();
+  if (isDesktopApp()) {
+    const api = await waitForDesktopApi();
+    if (typeof api.rename_project === "function") {
+      const reply = await api.rename_project(pid, next);
+      if (!reply?.ok) {
+        throw Object.assign(new Error(reply?.error || "重命名工作区失败。"), {
+          code: reply?.code || "rename_failed",
+        });
+      }
+      return reply;
+    }
+  }
+  return request("projects.rename", { projectId: pid, newName: next });
+}
+
 export const stopCall = (id) => request("calls.stop", { id });
 
 export const enqueueNote = (text, mode = "note", cid = "*", options = {}) =>

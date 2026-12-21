@@ -247,7 +247,7 @@ function buildScenarioState(scenarioId) {
       dashboard: {
         service: { state: "ready", version: "0.1.0", port: 47645 },
         registry: "ready",
-        capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, pathReveal: true },
+        capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, workspaceRename: true, pathReveal: true },
         projects: [],
         plugins: [],
         enforcement: "active",
@@ -268,7 +268,7 @@ function buildScenarioState(scenarioId) {
       dashboard: {
         service: { state: "ready", version: "0.1.0", port: 47645 },
         registry: "ready",
-        capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, pathReveal: true },
+        capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, workspaceRename: true, pathReveal: true },
         projects: [baseProjects[0]],
         plugins: [],
         enforcement: "active",
@@ -415,7 +415,7 @@ function buildScenarioState(scenarioId) {
     dashboard: {
       service: { state: "ready", version: "0.1.0", port: 47645 },
       registry: "ready",
-      capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, pathReveal: true },
+      capabilities: { command: true, workspaceAdd: true, workspacePick: true, workspaceRemove: true, workspaceRename: true, pathReveal: true },
       projects: baseProjects,
       plugins: installedPlugins,
       enforcement: "active",
@@ -863,6 +863,31 @@ export class MockWorkbenchBackend {
       removedId: id,
       defaultProjectId: dash.projects.find((p) => p.isDefault)?.id ?? dash.projects[0]?.id ?? null,
       projectsCount: dash.projects.length,
+    };
+  }
+
+  async renameWorkspace(rawProjectId, rawNewName) {
+    await new Promise((r) => setTimeout(r, 100));
+    this._checkTransport();
+    const dash = this.state.dashboard;
+    const oldId = String(rawProjectId ?? "").trim();
+    const newId = String(rawNewName ?? "").trim();
+    if (!oldId || !newId) throw makeErr("invalid_name", "请输入有效的新工作区名称。");
+    const target = dash?.projects?.find((p) => p.id === oldId);
+    if (!target) throw makeErr("not_found", `未找到工作区：${oldId}`);
+    if (newId !== oldId && dash.projects.some((p) => p.id === newId)) {
+      throw makeErr("project_conflict", "工作区名称已被占用。");
+    }
+    target.id = newId;
+    for (const pol of dash.policies ?? []) {
+      if (pol.projectId === oldId) pol.projectId = newId;
+    }
+    return {
+      oldId,
+      id: newId,
+      path: target.path,
+      defaultProjectId: dash.projects.find((p) => p.isDefault)?.id ?? dash.projects[0]?.id ?? null,
+      isDefault: Boolean(target.isDefault),
     };
   }
 

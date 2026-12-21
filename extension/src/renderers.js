@@ -1564,6 +1564,9 @@ export function renderOverviewPanel(container, state, handlers) {
   const canRemove =
     Boolean(dash?.capabilities?.workspaceRemove || state.desktopInfo) &&
     typeof handlers?.onConfirmRemoveProject === "function";
+  const canRename =
+    Boolean(dash?.capabilities?.workspaceRename || state.desktopInfo) &&
+    typeof handlers?.onConfirmRenameProject === "function";
 
   for (const project of dash.projects) {
     const polEntry = dash.policies.find(
@@ -1602,8 +1605,51 @@ export function renderOverviewPanel(container, state, handlers) {
     const actions = el("div", { class: "project-actions" });
     const confirmingRemove = canRemove && state.removingProjectConfirmId === project.id;
     const removingThis = state.removingProjectId === project.id;
+    const renamingThis = canRename && state.renamingProjectId === project.id;
+    const savingRename = renamingThis && Boolean(state.renamingProjectSaving);
 
-    if (confirmingRemove) {
+    if (renamingThis) {
+      const renameInput = el("input", {
+        type: "text",
+        class: "project-rename-input",
+        maxlength: "64",
+        disabled: savingRename,
+        placeholder: t("overview.renamePlaceholder"),
+        "aria-label": t("overview.renameTitle", { id: project.id }),
+        value: state.renamingProjectDraft ?? project.id,
+      });
+      renameInput.addEventListener("input", () => handlers.onInputRenameProject(renameInput.value));
+      renameInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.isComposing) {
+          ev.preventDefault();
+          handlers.onConfirmRenameProject(project.id, renameInput.value);
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          handlers.onCancelRenameProject();
+        }
+      });
+      const saveBtn = el("button", {
+        type: "button",
+        class: "btn btn-tonal",
+        disabled: savingRename,
+        text: savingRename ? t("overview.renaming") : t("overview.saveRename"),
+      });
+      saveBtn.addEventListener("click", () => handlers.onConfirmRenameProject(project.id, renameInput.value));
+      const cancelRenameBtn = el("button", {
+        type: "button",
+        class: "btn",
+        disabled: savingRename,
+        text: t("approval.cancel"),
+      });
+      cancelRenameBtn.addEventListener("click", () => handlers.onCancelRenameProject());
+      actions.append(el("div", { class: "project-rename-row" }, [renameInput, saveBtn, cancelRenameBtn]));
+      queueMicrotask(() => {
+        if (document.contains(renameInput) && document.activeElement !== renameInput) {
+          renameInput.focus();
+          renameInput.select();
+        }
+      });
+    } else if (confirmingRemove) {
       const confirmBtn = el("button", {
         type: "button",
         class: "btn btn-danger-solid",
@@ -1624,6 +1670,19 @@ export function renderOverviewPanel(container, state, handlers) {
       cancelBtn.addEventListener("click", () => handlers.onCancelRemoveProject());
       actions.append(confirmBtn, cancelBtn);
     } else {
+      if (canRename) {
+        const renameBtn = el("button", {
+          type: "button",
+          class: "btn",
+          "data-action": "rename-workspace",
+          "data-project-id": project.id,
+          disabled: Boolean(state.removingProjectId || state.renamingProjectSaving),
+          title: t("overview.renameTitle", { id: project.id }),
+          text: t("overview.rename"),
+        });
+        renameBtn.addEventListener("click", () => handlers.onRequestRenameProject(project.id));
+        actions.append(renameBtn);
+      }
       if (canRemove) {
         const removeBtn = el("button", {
           type: "button",

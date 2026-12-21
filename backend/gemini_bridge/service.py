@@ -178,7 +178,7 @@ def build_app(
             extra_connections={secret_cid: f"Gemini 客户端 · {secret_cid[-8:]}"},
         )
         mcp = ProtectedMCP(
-            "Gemini Bridge",
+            "Gemini Bridge Laptop",
             instructions=instructions,
             stateless_http=True,
             json_response=True,
@@ -191,7 +191,7 @@ def build_app(
     else:
         auth = OwnerAuth(state / "owner.sqlite3", origin, "registered project permissions")
         mcp = ProtectedMCP(
-            "Gemini Bridge",
+            "Gemini Bridge Laptop",
             instructions=instructions,
             stateless_http=True,
             json_response=True,

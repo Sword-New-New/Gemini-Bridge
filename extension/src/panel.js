@@ -19,6 +19,7 @@ import {
   startRelayLogin,
   pickFolderAndAdd,
   removeWorkspace,
+  renameWorkspace,
   restartDesktopService,
   rotateSecretUrl,
   saveProjectPolicy,
@@ -93,6 +94,9 @@ const state = {
   selectedProjectId: "",
   removingProjectConfirmId: null,
   removingProjectId: null,
+  renamingProjectId: null,
+  renamingProjectDraft: "",
+  renamingProjectSaving: false,
   moreSettingsOpen: false,
   driveRootsConfirm: false,
   driveRootsSaving: false,
@@ -843,6 +847,54 @@ const handlers = {
       state.removingProjectId = null;
       renderOverviewPanel($("panel-overview"), state, handlers);
       showToast(error?.message || t("panel.workspaceRemoveFailed"), "error");
+    }
+  },
+
+  onRequestRenameProject(projectId) {
+    const targetId = String(projectId ?? "").trim();
+    if (!targetId) return;
+    state.removingProjectConfirmId = null;
+    state.renamingProjectId = targetId;
+    state.renamingProjectDraft = targetId;
+    renderOverviewPanel($("panel-overview"), state, handlers);
+  },
+
+  onInputRenameProject(value) {
+    state.renamingProjectDraft = String(value ?? "");
+  },
+
+  onCancelRenameProject() {
+    if (state.renamingProjectSaving) return;
+    state.renamingProjectId = null;
+    state.renamingProjectDraft = "";
+    renderOverviewPanel($("panel-overview"), state, handlers);
+  },
+
+  async onConfirmRenameProject(projectId, nextNameRaw) {
+    const oldId = String(projectId ?? "").trim();
+    const newId = String(nextNameRaw ?? state.renamingProjectDraft ?? "").trim();
+    if (!oldId || state.renamingProjectSaving) return;
+    if (!newId) {
+      showToast(t("panel.workspaceRenameFailed"), "error");
+      return;
+    }
+    state.renamingProjectSaving = true;
+    renderOverviewPanel($("panel-overview"), state, handlers);
+    try {
+      const res = await renameWorkspace(oldId, newId);
+      state.renamingProjectId = null;
+      state.renamingProjectDraft = "";
+      state.renamingProjectSaving = false;
+      const finalId = typeof res?.id === "string" && res.id ? res.id : newId;
+      if (state.selectedProjectId === oldId) {
+        state.selectedProjectId = finalId;
+      }
+      await refreshAll(true);
+      showToast(t("panel.workspaceRenamed", { id: finalId }));
+    } catch (error) {
+      state.renamingProjectSaving = false;
+      renderOverviewPanel($("panel-overview"), state, handlers);
+      showToast(error?.message || t("panel.workspaceRenameFailed"), "error");
     }
   },
 };
