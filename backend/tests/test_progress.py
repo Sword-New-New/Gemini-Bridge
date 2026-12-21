@@ -224,14 +224,15 @@ class ProgressUpdatesTests(unittest.TestCase):
                         jsonschema.validate(data, tools["list_directory"]["outputSchema"])
                     return data
 
-                # Calls 1..3: no hint yet; Call 4: cadence hint appears
-                for _ in range(3):
+                # Calls 1..2: no hint yet; Call 3: cadence hint appears
+                for _ in range(2):
                     self.assertNotIn("_progress_hint", await list_dir())
-                fourth = await list_dir()
-                self.assertIn("_progress_hint", fourth)
-                self.assertIn("report_progress", fourth["_progress_hint"])
+                third = await list_dir()
+                self.assertIn("_progress_hint", third)
+                self.assertIn("report_progress", third["_progress_hint"])
+                self.assertNotIn("skip if wrapping up", third["_progress_hint"])
 
-                # Call 5: cooldown active after hint fired
+                # Call 4: cooldown active after hint fired
                 self.assertNotIn("_progress_hint", await list_dir())
 
                 # Calling report_progress resets cadence counter
@@ -241,7 +242,7 @@ class ProgressUpdatesTests(unittest.TestCase):
                     arguments={"session_token": ticket, "summary": "已汇报阶段进度"},
                 )
                 self.assertFalse(prog["isError"], prog)
-                for _ in range(3):
+                for _ in range(2):
                     self.assertNotIn("_progress_hint", await list_dir())
                 self.assertIn("_progress_hint", await list_dir())
 

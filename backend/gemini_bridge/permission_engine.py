@@ -28,7 +28,7 @@ executing_job = contextvars.ContextVar("bridge_executing_job", default=None)
 secret_url_subject = contextvars.ContextVar("bridge_secret_url_subject", default=None)
 _ACTIVE_APPROVAL_STATES = ("pending", "approved", "running")
 _MAX_APPROVAL_WAIT_SECONDS = 45.0
-_PROGRESS_HINT_CALLS = 4
+_PROGRESS_HINT_CALLS = 3
 _PROGRESS_HINT_SECONDS = 45.0
 _PROGRESS_HINT_EXEMPT = frozenset({
     "report_progress",
@@ -146,7 +146,7 @@ class Permissions:
             plan: list[dict[str, Any]] | None = None,
             need_attention: bool = False,
         ) -> dict:
-            """Send a natural mid-turn update and step checklist to the owner in real time (zero approval; run in parallel with work tools). For any multi-step task (2+ steps), call this at the start to publish the initial `plan`, then update at phase transitions, key discoveries, before major edits, after `_owner_messages`, and when finishing (not on every single read). Write `summary` as a direct conversational note to the owner, and pass `plan` as `[{"item": "...", "status": "pending"|"in_progress"|"done"|"blocked"}]`. Returns the recorded update plus any queued `_owner_messages`."""
+            """Send a natural mid-turn update and step checklist to the owner in real time (zero approval; run in parallel with work tools). For any multi-step task (2+ steps): publish the full `plan` at the start, keep existing `item` labels stable, mark each item `done` and the next `in_progress` as soon as it completes (do not wait until the end), update at key discoveries / before major edits / after `_owner_messages`, and ALWAYS send one final closing `report_progress` with `stage="verify"` (unless blocked) marking every completed item `done` before your final reply. Pass `plan` as `[{"item": "...", "status": "pending"|"in_progress"|"done"|"blocked"}]`. Returns the recorded update plus any queued `_owner_messages`."""
             raise RuntimeError(self._text("permission.authentication_required"))
 
     @staticmethod
@@ -362,9 +362,11 @@ class Permissions:
             return None
         return (
             f"You have run {calls} tool calls since the last progress update. "
-            "If this is still a multi-step task, call `report_progress` in parallel with your next tool call "
-            'with `summary` and `plan` ([{"item": "...", "status": "pending|in_progress|done|blocked"}]) '
-            "to update the owner's live progress card and step checklist (skip if wrapping up)."
+            "For any multi-step task, call `report_progress` in parallel with your next tool call "
+            'with `summary` and `plan` ([{"item": "...", "status": "pending|in_progress|done|blocked"}]), '
+            "keeping existing step `item` labels unchanged and marking each finished item `done` right away. "
+            "If you are wrapping up, you MUST still send one final `report_progress` with `stage=\"verify\"` "
+            "(unless blocked) marking every completed item `done` before replying."
         )
 
     def owner_interruption(self, db, cid, tool, scope, session, *, deferred=False):

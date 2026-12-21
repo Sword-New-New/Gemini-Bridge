@@ -6155,9 +6155,16 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   topHost.setAttribute("data-gemini-bridge-host", "top");
   const bottomHost = document.createElement("div");
   bottomHost.setAttribute("data-gemini-bridge-host", "bottom");
+  const progressDockHost = toolbarOnly ? document.createElement("div") : null;
+  if (progressDockHost) {
+    progressDockHost.setAttribute("data-gemini-bridge-host", "progress-dock");
+    progressDockHost.style.cssText =
+      "position:fixed;top:76px;left:0;right:auto;z-index:2147483645;visibility:hidden;pointer-events:auto;";
+  }
 
   const topShadow = topHost.attachShadow({ mode: shadowMode });
   const bottomShadow = bottomHost.attachShadow({ mode: shadowMode });
+  const progressDockShadow = progressDockHost ? progressDockHost.attachShadow({ mode: shadowMode }) : null;
 
   if (transport.reviewOnly) topHost.setAttribute("data-review-only", "");
   const topStyle = document.createElement("style");
@@ -6185,6 +6192,116 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   const topRoot = el("div", { class: "gb-root", "data-theme": state.theme });
   const bottomRoot = el("div", { class: "gb-root", "data-theme": state.theme });
+  const progressDockRoot = progressDockShadow
+    ? el("div", { class: "gb-root gb-dock-root", "data-theme": state.theme })
+    : null;
+  if (progressDockShadow && progressDockRoot) {
+    const dockStyle = document.createElement("style");
+    dockStyle.textContent = OVERLAY_CSS + `
+      .gb-dock-root { display: block; pointer-events: auto; }
+      .gb-dock-card {
+        width: 276px; max-height: 410px;
+        display: flex; flex-direction: column; gap: 7px; padding: 10px 12px;
+        border-radius: 14px; background: var(--bg); border: 1px solid var(--border);
+        box-shadow: 0 8px 24px rgba(15, 23, 42, .14); color: var(--ink);
+        font-family: inherit; box-sizing: border-box;
+      }
+      .gb-dock-card[data-attention="true"] { border-color: var(--warn); }
+      .gb-dock-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        cursor: grab; user-select: none;
+      }
+      .gb-dock-root[data-dragging="true"] .gb-dock-card,
+      .gb-dock-root[data-dragging="true"] .gb-dock-head,
+      .gb-dock-root[data-dragging="true"] .gb-dock-pill { cursor: grabbing; user-select: none; }
+      .gb-dock-head-left {
+        display: flex; align-items: center; gap: 5px; min-width: 0; flex-wrap: wrap;
+      }
+      .gb-dock-actions {
+        display: flex; align-items: center; gap: 2px; flex-shrink: 0;
+      }
+      .gb-dock-icon-btn {
+        width: 22px; height: 22px; border: 0; border-radius: 6px; flex-shrink: 0;
+        background: transparent; color: var(--ink-muted); cursor: pointer;
+        display: inline-flex; align-items: center; justify-content: center;
+        font-size: 13px; line-height: 1; padding: 0;
+      }
+      .gb-dock-icon-btn:hover { background: var(--bg-deep); color: var(--ink); }
+      .gb-dock-tabs {
+        display: flex; align-items: center; gap: 4px; overflow-x: auto;
+        padding-bottom: 2px; scrollbar-width: none;
+      }
+      .gb-dock-tabs::-webkit-scrollbar { display: none; }
+      .gb-dock-tab {
+        display: inline-flex; align-items: center; gap: 3px; flex-shrink: 0;
+        max-width: 152px; padding: 2px 5px 2px 7px; border-radius: 999px;
+        border: 1px solid var(--border); background: transparent;
+        color: var(--ink-muted); font-size: 11px; line-height: 1.5;
+        cursor: pointer; white-space: nowrap; overflow: hidden;
+      }
+      .gb-dock-tab:hover { color: var(--ink); background: var(--bg-deep); }
+      .gb-dock-tab[data-active="true"] {
+        border-color: var(--cobalt, #2563eb); color: var(--ink);
+        background: var(--bg-deep); font-weight: 600;
+      }
+      .gb-dock-tab[data-current="true"] .gb-dock-tab-label::before {
+        content: ""; display: inline-block; width: 4px; height: 4px;
+        border-radius: 50%; background: var(--cobalt, #2563eb);
+        margin-right: 4px; vertical-align: middle;
+      }
+      .gb-dock-tab-label { overflow: hidden; text-overflow: ellipsis; }
+      .gb-dock-tab-count { font-size: 10px; opacity: .75; flex-shrink: 0; }
+      .gb-dock-tab-close {
+        border: 0; background: transparent; color: var(--ink-muted);
+        cursor: pointer; font-size: 11px; line-height: 1; padding: 0 2px;
+        border-radius: 4px; flex-shrink: 0; opacity: .65;
+      }
+      .gb-dock-tab-close:hover { opacity: 1; color: var(--ink); background: var(--bg); }
+      .gb-dock-pill-count {
+        font-size: 11px; color: var(--ink-muted); font-weight: 500;
+      }
+      .gb-dock-summary {
+        margin: 0; font-size: 12px; color: var(--ink-sec); line-height: 1.42;
+        word-break: break-word; display: -webkit-box; -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical; overflow: hidden;
+      }
+      .gb-dock-plan {
+        list-style: none; margin: 1px 0 0; padding: 0;
+        display: flex; flex-direction: column; gap: 5px;
+        max-height: 230px; overflow-y: auto;
+      }
+      .gb-dock-item {
+        display: flex; align-items: flex-start; gap: 7px;
+        font-size: 12px; line-height: 1.4; color: var(--ink-sec); word-break: break-word;
+      }
+      .gb-dock-glyph {
+        flex-shrink: 0; width: 14px; text-align: center; font-size: 11px; margin-top: 1px;
+      }
+      .gb-dock-item[data-status="done"] {
+        color: var(--ink-muted); text-decoration: line-through; opacity: .72;
+      }
+      .gb-dock-item[data-status="done"] .gb-dock-glyph { color: var(--ok); text-decoration: none; }
+      .gb-dock-item[data-status="in_progress"] { color: var(--ink); font-weight: 600; }
+      .gb-dock-item[data-status="in_progress"] .gb-dock-glyph { color: var(--cobalt, #2563eb); }
+      .gb-dock-item[data-status="blocked"] { color: var(--danger); }
+      .gb-dock-pill {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 6px 11px; border-radius: 999px;
+        background: var(--bg); border: 1px solid var(--border);
+        box-shadow: 0 4px 14px rgba(15, 23, 42, .12);
+        color: var(--ink); font-size: 12px; font-weight: 550; cursor: pointer;
+        user-select: none;
+      }
+      .gb-dock-pill:hover { border-color: var(--cobalt, #2563eb); }
+      .gb-dock-dot {
+        width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0;
+        background: var(--cobalt, #2563eb);
+      }
+      .gb-dock-dot[data-tone="ok"] { background: var(--ok); }
+      .gb-dock-dot[data-tone="danger"] { background: var(--danger); }
+    `;
+    progressDockShadow.append(dockStyle, progressDockRoot);
+  }
   document.documentElement?.setAttribute?.("data-gb-theme", state.theme);
   const particleLayer = el("div", { class: "gb-particle-layer", "aria-hidden": "true" });
 
@@ -6247,6 +6364,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
   let toastTimer = null;
   let pollTimer = null;
   let liveTimer = null;
+  let chatWatchTimer = null;
   let countdownTimer = null;
   let recentCallTimer = null;
   let recentCallFadeTimer = null;
@@ -6559,6 +6677,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     state.theme = nextTheme;
     topRoot.setAttribute("data-theme", nextTheme);
     bottomRoot.setAttribute("data-theme", nextTheme);
+    progressDockRoot?.setAttribute("data-theme", nextTheme);
     document.documentElement?.setAttribute?.("data-gb-theme", nextTheme);
   }
 
@@ -7049,11 +7168,19 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const version = connectorVersion;
     readingConnector = true;
     let active = false;
+    let chatPathChanged = false;
     try {
       const cid = state.selectedConnectionId;
       const result = await transport.connectorState(effectiveConnectorName(), cid);
       if (cid !== state.selectedConnectionId) return;
       const path = result?.chatPath;
+      if (result?.available && typeof path === "string" && state.dashboard) {
+        const nextPath = path || null;
+        if (nextPath !== (state.dashboard.desktopChatPath ?? null)) {
+          state.dashboard.desktopChatPath = nextPath;
+          chatPathChanged = true;
+        }
+      }
       // Issuance alone is not activation. Also require confirmation in the current chat.
       const registered = result?.sent && path && cid && !isHomeUrlPath(path) &&
         !state.deactivatedChatPaths.has(`/${cid}${path}`);
@@ -7063,7 +7190,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     } finally {
       readingConnector = false;
     }
-    if (destroyed || connectorVersion !== version || active === state.connectorDraftActive) return;
+    if (destroyed || connectorVersion !== version) return;
+    if (chatPathChanged) renderProgressDock();
+    if (active === state.connectorDraftActive) return;
     state.connectorDraftActive = active;
     if (active) triggerActivateMorph();
     renderBottom();
@@ -8099,6 +8228,791 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     shuttleState.rafId = requestAnimationFrame(step);
   }
 
+  const DOCK_STALE_MS = 30 * 60 * 1000;
+  const DOCK_DISMISSED_KEY = "gb.desktop.progressDockDismissed";
+  let dockCollapsed = false;
+  let dockAutoCollapsed = false;
+  let dockManualExpandChat = null;
+  let dockManualShowKey = null;
+  let dockLastChatPath = null;
+  let dockSelectedKey = null;
+  let dockInitialized = false;
+  let dockHiddenCount = 0;
+  let dockHiddenActiveCount = 0;
+  let dockExpiryTimer = 0;
+  let dockLastTasks = [];
+  const dockDismissOrder = [];
+  const dockTaskStates = new Map();
+  function loadDismissedStore() {
+    if (!toolbarOnly) return {};
+    try {
+      const raw = JSON.parse(localStorage.getItem(DOCK_DISMISSED_KEY) || "{}");
+      return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    } catch {
+      return {};
+    }
+  }
+  const dockSavedDismissed = loadDismissedStore();
+  function persistDismissedStore() {
+    if (!toolbarOnly) return;
+    try {
+      const out = {};
+      let count = 0;
+      const entries = Array.from(dockTaskStates.entries()).filter(([, st]) => st.dismissed);
+      for (const [k, st] of entries.slice(-60)) {
+        out[k] = {
+          u: st.lastUpdateId || "",
+          ts: st.lastUpdatedAtMs || 0,
+          done: Boolean(st.lastAllDone),
+          attn: Boolean(st.lastNeedAttention),
+          plan: st.lastPlanSet ? Array.from(st.lastPlanSet).slice(0, 12) : [],
+        };
+        count++;
+      }
+      if (count > 0) localStorage.setItem(DOCK_DISMISSED_KEY, JSON.stringify(out));
+      else localStorage.removeItem(DOCK_DISMISSED_KEY);
+    } catch {}
+  }
+  function scheduleDockExpiry(activeTasks, nowMs) {
+    if (dockExpiryTimer) {
+      clearTimeout(dockExpiryTimer);
+      dockExpiryTimer = 0;
+    }
+    if (!toolbarOnly || destroyed || !activeTasks.length) return;
+    let minWait = Infinity;
+    for (const t of activeTasks) {
+      if (t.updatedAtMs > 0) {
+        const wait = DOCK_STALE_MS - (nowMs - t.updatedAtMs);
+        if (wait < minWait) minWait = wait;
+      }
+    }
+    if (!Number.isFinite(minWait)) return;
+    const delay = Math.max(5000, Math.min(60000, minWait + 250));
+    dockExpiryTimer = setTimeout(() => {
+      dockExpiryTimer = 0;
+      if (!destroyed) renderProgressDock();
+    }, delay);
+  }
+  function syncDockHiddenState(hiddenCount, hiddenActiveCount) {
+    if (hiddenCount === dockHiddenCount && hiddenActiveCount === dockHiddenActiveCount) return;
+    dockHiddenCount = hiddenCount;
+    dockHiddenActiveCount = hiddenActiveCount;
+    if (toolbarOnly && !destroyed) renderBottom(true);
+  }
+  function reopenProgressDock() {
+    const curPath = currentChatPath();
+    const hasConcreteChat = Boolean(curPath && curPath !== "/");
+    const dismissedFresh = dockLastTasks.filter((t) => dockTaskStates.get(t.key)?.dismissed && !t.stale);
+    if (dismissedFresh.length === 0) {
+      syncDockHiddenState(0, 0);
+      renderProgressDock();
+      return;
+    }
+    // Only restore ONE task: prefer current chat's task, else the most recently dismissed fresh task.
+    let target = hasConcreteChat
+      ? dismissedFresh.find((t) => t.sessionPath === curPath) || null
+      : null;
+    if (!target) {
+      for (let i = dockDismissOrder.length - 1; i >= 0; i--) {
+        const hit = dismissedFresh.find((t) => t.key === dockDismissOrder[i]);
+        if (hit) {
+          target = hit;
+          break;
+        }
+      }
+    }
+    if (!target) target = dismissedFresh[0];
+    const st = dockTaskStates.get(target.key);
+    if (st) st.dismissed = false;
+    const idx = dockDismissOrder.indexOf(target.key);
+    if (idx >= 0) dockDismissOrder.splice(idx, 1);
+    persistDismissedStore();
+    dockCollapsed = false;
+    dockAutoCollapsed = false;
+    dockManualExpandChat = curPath;
+    dockManualShowKey = target.key;
+    dockSelectedKey = target.key;
+    renderProgressDock();
+  }
+  let lastProgressBounds = "";
+  let progressBoundsFrame = 0;
+  const DOCK_POS_KEY = "gb.desktop.progressDockPos";
+  let dockCustomPos = null;
+  if (toolbarOnly) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(DOCK_POS_KEY) || "null");
+      if (saved && Number.isFinite(saved.top)) {
+        if ((saved.anchor === "left" || saved.anchor === "right") && Number.isFinite(saved.offset)) {
+          dockCustomPos = saved;
+        } else if (Number.isFinite(saved.rightOffset)) {
+          dockCustomPos = { anchor: "rightOffset", offset: saved.rightOffset, top: saved.top };
+        }
+      }
+    } catch {}
+  }
+  let dockDrag = null;
+  let dockSuppressClick = false;
+  let dockSuppressTimer = 0;
+  const computeDockMaxTop = (height) => {
+    const vh = Number.isFinite(window.innerHeight) && window.innerHeight > 0 ? window.innerHeight : 800;
+    const minKeep = Math.min(Math.max(36, height || 40), 56);
+    return Math.max(12, Math.round(vh - minKeep));
+  };
+  const computeDockLeft = (measuredW, rightEdge) => {
+    const maxLeft = Math.max(12, Math.round(rightEdge - measuredW));
+    if (!dockCustomPos) return maxLeft;
+    if (dockCustomPos.anchor === "left") {
+      return Math.max(12, Math.min(maxLeft, Math.round(dockCustomPos.offset)));
+    }
+    if (dockCustomPos.anchor === "right") {
+      return Math.max(12, Math.min(maxLeft, Math.round(rightEdge - dockCustomPos.offset - measuredW)));
+    }
+    return Math.max(12, Math.min(maxLeft, Math.round(rightEdge - dockCustomPos.offset)));
+  };
+  if (toolbarOnly && progressDockRoot) {
+    const makeDockPos = (left, top, width, rightEdge) => {
+      const maxTop = computeDockMaxTop(dockDrag?.h || 40);
+      const clampedTop = Math.max(12, Math.min(maxTop, Math.round(top)));
+      const leftGap = Math.max(0, left - 12);
+      const rightGap = Math.max(0, rightEdge - (left + width));
+      if (rightGap <= leftGap) {
+        return { anchor: "right", offset: Math.round(rightGap), top: clampedTop };
+      }
+      return { anchor: "left", offset: Math.max(12, Math.round(left)), top: clampedTop };
+    };
+    const saveDockPos = (left, top, width, rightEdge) => {
+      dockCustomPos = makeDockPos(left, top, width, rightEdge);
+      try { localStorage.setItem(DOCK_POS_KEY, JSON.stringify(dockCustomPos)); } catch {}
+    };
+    progressDockRoot.addEventListener("pointerdown", (event) => {
+      if (dockSuppressTimer) {
+        clearTimeout(dockSuppressTimer);
+        dockSuppressTimer = 0;
+      }
+      dockSuppressClick = false;
+      if (event.button !== 0 || !event.isPrimary) return;
+      if (event.target?.closest?.(".gb-dock-icon-btn, .gb-dock-tab, .gb-dock-plan")) return;
+      const node = progressDockRoot.firstElementChild;
+      if (!node) return;
+      const r = node.getBoundingClientRect();
+      dockDrag = {
+        id: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        origLeft: r.left,
+        origTop: r.top,
+        w: Math.ceil(r.width) || (dockCollapsed ? 96 : 276),
+        h: Math.ceil(r.height) || 40,
+        moving: false,
+      };
+    });
+    progressDockRoot.addEventListener("pointermove", (event) => {
+      if (!dockDrag || event.pointerId !== dockDrag.id || !(event.buttons & 1)) return;
+      const dx = event.clientX - dockDrag.startX;
+      const dy = event.clientY - dockDrag.startY;
+      if (!dockDrag.moving && Math.hypot(dx, dy) < 4) return;
+      if (!dockDrag.moving) {
+        try { progressDockRoot.setPointerCapture(event.pointerId); } catch {}
+        dockDrag.moving = true;
+        dockSuppressClick = true;
+        progressDockRoot.setAttribute("data-dragging", "true");
+      }
+      const rightEdge = Number.isFinite(toolbarLayout?.right) ? toolbarLayout.right : dockDrag.w + 12;
+      const maxLeft = Math.max(12, Math.round(rightEdge - dockDrag.w));
+      const maxTop = computeDockMaxTop(dockDrag.h);
+      const nextLeft = Math.max(12, Math.min(maxLeft, Math.round(dockDrag.origLeft + dx)));
+      const nextTop = Math.max(12, Math.min(maxTop, Math.round(dockDrag.origTop + dy)));
+      progressDockHost.style.left = `${nextLeft}px`;
+      progressDockHost.style.top = `${nextTop}px`;
+      dockCustomPos = makeDockPos(nextLeft, nextTop, dockDrag.w, rightEdge);
+      reportProgressDockBounds();
+    });
+    const finishDockDrag = (event) => {
+      if (!dockDrag || event.pointerId !== dockDrag.id) return;
+      const wasMoving = dockDrag.moving;
+      const w = dockDrag.w;
+      dockDrag = null;
+      progressDockRoot.removeAttribute("data-dragging");
+      try { if (progressDockRoot.hasPointerCapture(event.pointerId)) progressDockRoot.releasePointerCapture(event.pointerId); } catch {}
+      if (wasMoving) {
+        const rightEdge = Number.isFinite(toolbarLayout?.right) ? toolbarLayout.right : w + 12;
+        const curLeft = parseFloat(progressDockHost.style.left) || 12;
+        const curTop = parseFloat(progressDockHost.style.top) || 76;
+        saveDockPos(curLeft, curTop, w, rightEdge);
+        reportProgressDockBounds();
+        if (dockSuppressTimer) clearTimeout(dockSuppressTimer);
+        dockSuppressTimer = setTimeout(() => {
+          dockSuppressTimer = 0;
+          dockSuppressClick = false;
+        }, 0);
+      }
+    };
+    progressDockRoot.addEventListener("pointerup", finishDockDrag);
+    progressDockRoot.addEventListener("pointercancel", finishDockDrag);
+    progressDockRoot.addEventListener("click", (event) => {
+      if (!dockSuppressClick) return;
+      dockSuppressClick = false;
+      if (dockSuppressTimer) {
+        clearTimeout(dockSuppressTimer);
+        dockSuppressTimer = 0;
+      }
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+    progressDockRoot.addEventListener("dblclick", (event) => {
+      if (!event.target?.closest?.(".gb-dock-head")) return;
+      dockCustomPos = null;
+      try { localStorage.removeItem(DOCK_POS_KEY); } catch {}
+      reportProgressDockBounds();
+    });
+  }
+
+  function reportProgressDockBounds() {
+    if (!toolbarOnly || !progressDockHost || !transport.reportProgressBounds || !toolbarLayout) return;
+    if (progressBoundsFrame) cancelAnimationFrame(progressBoundsFrame);
+    progressBoundsFrame = requestAnimationFrame(() => {
+      progressBoundsFrame = 0;
+      if (destroyed || !toolbarLayout || toolbarFlight) return;
+      const visible = progressDockHost.style.visibility !== "hidden" && progressDockRoot?.firstElementChild;
+      if (!visible) {
+        const key = `${toolbarLayout.id}:0`;
+        if (lastProgressBounds !== key) {
+          lastProgressBounds = key;
+          transport.reportProgressBounds(toolbarLayout.id, 0, 0, 0, 0, 0);
+        }
+        return;
+      }
+      const node = progressDockRoot.firstElementChild;
+      const rect0 = node.getBoundingClientRect();
+      const measuredW = Math.ceil(rect0.width) || (dockCollapsed ? 96 : 276);
+      const measuredH = Math.ceil(rect0.height) || 40;
+      const rightEdge = Number.isFinite(toolbarLayout.right) ? toolbarLayout.right : measuredW + 12;
+      const dockLeft = computeDockLeft(measuredW, rightEdge);
+      const maxTop = computeDockMaxTop(measuredH);
+      const dockTop = dockCustomPos ? Math.max(12, Math.min(maxTop, Math.round(dockCustomPos.top))) : 76;
+      progressDockHost.style.left = `${dockLeft}px`;
+      progressDockHost.style.top = `${dockTop}px`;
+      const r = node.getBoundingClientRect();
+      if (r && r.width > 0 && r.height > 0) {
+        const radius = dockCollapsed ? 18 : 14;
+        const vals = [r.left, r.top, r.width, r.height, radius].map(Math.round);
+        const key = [toolbarLayout.id, ...vals].join(",");
+        if (lastProgressBounds !== key) {
+          lastProgressBounds = key;
+          transport.reportProgressBounds(toolbarLayout.id, ...vals);
+        }
+      }
+    });
+  }
+
+  function dockPlanOverlap(a, b) {
+    if (!a?.size || !b?.size) return 0;
+    let hit = 0;
+    for (const k of a) if (b.has(k)) hit++;
+    return hit / Math.max(a.size, b.size);
+  }
+
+  function groupProgressTasks(updates, nowMs = Date.now()) {
+    const groups = [];
+    const sessionGroups = new Map();
+    const planSetOf = (u) => new Set(
+      (Array.isArray(u?.plan) ? u.plan : [])
+        .map((it) => String(it?.item || "").trim())
+        .filter(Boolean)
+    );
+    const computeMeta = (group) => {
+      const latest = group.latest;
+      const planItems = Array.isArray(latest.plan) ? latest.plan.filter((it) => it && it.item) : [];
+      const latestPlanSet = planSetOf(latest);
+      const doneCount = planItems.filter((it) => it.status === "done").length;
+      const allDone = planItems.length > 0 && doneCount === planItems.length;
+      const hasActive = planItems.some((it) => it.status === "in_progress" || it.status === "pending");
+      const hasBlocked = latest.stage === "blocked" || planItems.some((it) => it.status === "blocked");
+      const parsedTs = latest.createdAt ? Date.parse(latest.createdAt) : NaN;
+      const updatedAtMs = Number.isFinite(parsedTs) ? parsedTs : 0;
+      const stale = updatedAtMs > 0 && nowMs - updatedAtMs >= DOCK_STALE_MS;
+      const rawActive = hasActive || hasBlocked || Boolean(latest.needAttention) || (planItems.length === 0 && latest.stage !== "verify");
+      const active = rawActive && !stale;
+      const stageTone = hasBlocked ? "danger" : (allDone || latest.stage === "verify") ? "ok" : "cobalt";
+      const inProgressItem = planItems.find((it) => it.status === "in_progress")?.item;
+      const rawLabel =
+        (latest.projectId && String(latest.projectId).trim()) ||
+        (latest.step && String(latest.step).trim()) ||
+        (inProgressItem && String(inProgressItem).trim()) ||
+        (planItems[0]?.item && String(planItems[0].item).trim()) ||
+        (latest.summary && String(latest.summary).trim()) ||
+        (latest.sessionPath && String(latest.sessionPath).split("/").pop()) ||
+        tr("overlay.progressTitle");
+      const label = rawLabel.length > 14 ? `${rawLabel.slice(0, 14)}…` : rawLabel;
+      return {
+        ...group,
+        planItems,
+        latestPlanSet,
+        doneCount,
+        allDone,
+        hasActive,
+        hasBlocked,
+        rawActive,
+        stale,
+        active,
+        updatedAtMs,
+        stageTone,
+        label,
+      };
+    };
+
+    for (const u of updates) {
+      if (!u) continue;
+      const cid = u.cid ? String(u.cid) : "";
+      const sessionPath = u.sessionPath ? String(u.sessionPath) : "";
+      const projectId = u.projectId ? String(u.projectId) : "";
+      const pSet = planSetOf(u);
+
+      if (sessionPath) {
+        const sKey = `s:${cid}:${sessionPath}`;
+        let grp = sessionGroups.get(sKey);
+        if (!grp) {
+          grp = { key: sKey, cid, sessionPath, projectId, latest: u, updates: [u], planSet: pSet };
+          sessionGroups.set(sKey, grp);
+          groups.push(grp);
+        } else {
+          grp.updates.push(u);
+        }
+        continue;
+      }
+
+      // Without sessionPath, group concurrent runs by (cid, projectId) and plan overlap.
+      let matched = null;
+      for (const grp of groups) {
+        if (grp.sessionPath) continue;
+        if (grp.cid !== cid || grp.projectId !== projectId) continue;
+        if (pSet.size > 0 && grp.planSet.size > 0) {
+          if (dockPlanOverlap(pSet, grp.planSet) >= 0.5) {
+            matched = grp;
+            break;
+          }
+        } else if (pSet.size === 0 && grp.planSet.size === 0) {
+          matched = grp;
+          break;
+        }
+      }
+      if (matched) {
+        matched.updates.push(u);
+      } else {
+        const firstItem = pSet.values().next().value || u.id || String(groups.length);
+        const key = `p:${cid}:${projectId}:${String(firstItem).slice(0, 48)}`;
+        groups.push({ key, cid, sessionPath: "", projectId, latest: u, updates: [u], planSet: pSet });
+      }
+    }
+
+    return groups.map(computeMeta);
+  }
+
+  function renderProgressDock() {
+    if (!toolbarOnly || !progressDockHost || !progressDockRoot) return;
+    if (!toolbarLayout || toolbarLayout.depart || toolbarFlight) {
+      if (dockExpiryTimer) { clearTimeout(dockExpiryTimer); dockExpiryTimer = 0; }
+      progressDockHost.style.visibility = "hidden";
+      reportProgressDockBounds();
+      return;
+    }
+    const updates = Array.isArray(state.dashboard?.progressUpdates) ? state.dashboard.progressUpdates : [];
+    if (updates.length === 0) {
+      if (dockExpiryTimer) { clearTimeout(dockExpiryTimer); dockExpiryTimer = 0; }
+      progressDockHost.style.visibility = "hidden";
+      progressDockRoot.replaceChildren();
+      syncDockHiddenState(0, 0);
+      reportProgressDockBounds();
+      return;
+    }
+
+    const nowMs = Date.now();
+    const allTasks = groupProgressTasks(updates, nowMs);
+    if (allTasks.length === 0) {
+      if (dockExpiryTimer) { clearTimeout(dockExpiryTimer); dockExpiryTimer = 0; }
+      progressDockHost.style.visibility = "hidden";
+      progressDockRoot.replaceChildren();
+      syncDockHiddenState(0, 0);
+      reportProgressDockBounds();
+      return;
+    }
+
+    // Track per-task dismiss / update transitions so dismissing one task keeps it closed
+    // across normal updates of the same task, while genuinely new tasks (or revival after
+    // completion / stale timeout) promptly pop back open.
+    let shouldAutoReveal = false;
+    let newlyArrivedKey = null;
+    let dismissedChanged = false;
+    dockLastTasks = allTasks;
+    for (const task of allTasks) {
+      const latestId = task.latest.id || "";
+      const needAttn = Boolean(task.latest.needAttention);
+      let prev = dockTaskStates.get(task.key);
+      if (!prev) {
+        const saved = dockSavedDismissed[task.key];
+        if (saved && typeof saved === "object") {
+          prev = {
+            dismissed: true,
+            lastUpdateId: String(saved.u || ""),
+            lastAllDone: Boolean(saved.done),
+            lastNeedAttention: Boolean(saved.attn),
+            lastPlanSet: new Set(Array.isArray(saved.plan) ? saved.plan.map(String) : []),
+            lastUpdatedAtMs: Number(saved.ts) || 0,
+          };
+          dockTaskStates.set(task.key, prev);
+          delete dockSavedDismissed[task.key];
+          if (!dockDismissOrder.includes(task.key)) dockDismissOrder.push(task.key);
+        } else {
+          dockTaskStates.set(task.key, {
+            dismissed: false,
+            lastUpdateId: latestId,
+            lastAllDone: task.allDone,
+            lastNeedAttention: needAttn,
+            lastPlanSet: task.latestPlanSet,
+            lastUpdatedAtMs: task.updatedAtMs,
+          });
+          if (dockInitialized && task.active) {
+            shouldAutoReveal = true;
+            newlyArrivedKey = task.key;
+          }
+          continue;
+        }
+      }
+      if (latestId && latestId !== prev.lastUpdateId) {
+        const reopened = prev.lastAllDone && task.hasActive;
+        const escalated = !prev.lastNeedAttention && needAttn;
+        const revivedFromStale =
+          prev.lastUpdatedAtMs > 0 &&
+          task.updatedAtMs > 0 &&
+          task.updatedAtMs - prev.lastUpdatedAtMs >= DOCK_STALE_MS;
+        const planChanged =
+          task.latestPlanSet.size > 0 &&
+          prev.lastPlanSet &&
+          prev.lastPlanSet.size > 0 &&
+          dockPlanOverlap(task.latestPlanSet, prev.lastPlanSet) < 0.5;
+        const gainedPlan =
+          task.latestPlanSet.size > 0 &&
+          (!prev.lastPlanSet || prev.lastPlanSet.size === 0) &&
+          !prev.lastAllDone &&
+          task.hasActive;
+        if (reopened || escalated || revivedFromStale || planChanged || (gainedPlan && prev.dismissed)) {
+          if (prev.dismissed) {
+            prev.dismissed = false;
+            const idx = dockDismissOrder.indexOf(task.key);
+            if (idx >= 0) dockDismissOrder.splice(idx, 1);
+            dismissedChanged = true;
+          }
+          shouldAutoReveal = true;
+          newlyArrivedKey = task.key;
+        }
+        prev.lastUpdateId = latestId;
+        prev.lastAllDone = task.allDone;
+        prev.lastNeedAttention = needAttn;
+        prev.lastPlanSet = task.latestPlanSet;
+        prev.lastUpdatedAtMs = task.updatedAtMs;
+      }
+    }
+    if (dismissedChanged) persistDismissedStore();
+    dockInitialized = true;
+    while (dockTaskStates.size > 60) {
+      const oldestKey = dockTaskStates.keys().next().value;
+      if (oldestKey === undefined) break;
+      dockTaskStates.delete(oldestKey);
+    }
+
+    const dismissedFresh = allTasks.filter((t) => dockTaskStates.get(t.key)?.dismissed && !t.stale);
+    syncDockHiddenState(dismissedFresh.length, dismissedFresh.filter((t) => t.active).length);
+
+    const notDismissed = allTasks.filter((t) => !dockTaskStates.get(t.key)?.dismissed);
+    scheduleDockExpiry(notDismissed.filter((t) => t.active), nowMs);
+    if (notDismissed.length === 0) {
+      progressDockHost.style.visibility = "hidden";
+      progressDockRoot.replaceChildren();
+      reportProgressDockBounds();
+      return;
+    }
+
+    const curPath = currentChatPath();
+    const hasConcreteChat = Boolean(curPath && curPath !== "/");
+    const chatChanged = dockLastChatPath !== null && curPath !== dockLastChatPath;
+    if (chatChanged) {
+      dockManualExpandChat = null;
+      dockManualShowKey = null;
+    }
+    dockLastChatPath = curPath;
+
+    const matchedTask = hasConcreteChat
+      ? notDismissed.find((t) => t.sessionPath === curPath && (!t.stale || t.key === dockManualShowKey)) || null
+      : null;
+    const bgActiveTasks = notDismissed.filter(
+      (t) => t.active && (!matchedTask || t.key !== matchedTask.key)
+    );
+
+    if (shouldAutoReveal && newlyArrivedKey) {
+      const arrived = notDismissed.find((t) => t.key === newlyArrivedKey);
+      if (arrived && (!hasConcreteChat || arrived.sessionPath === curPath)) {
+        dockCollapsed = false;
+        dockAutoCollapsed = false;
+        dockSelectedKey = arrived.key;
+      }
+    }
+
+    let isBgOnlyMode = false;
+    if (matchedTask) {
+      if (chatChanged || dockAutoCollapsed) {
+        dockSelectedKey = matchedTask.key;
+        dockCollapsed = false;
+        dockAutoCollapsed = false;
+      }
+    } else if (bgActiveTasks.length > 0) {
+      isBgOnlyMode = true;
+      if (dockManualExpandChat !== curPath) {
+        dockCollapsed = true;
+        dockAutoCollapsed = true;
+      }
+    } else if (dockManualShowKey && notDismissed.some((t) => t.key === dockManualShowKey)) {
+      // User explicitly restored one task: show it even if completed/stale.
+    } else if (hasConcreteChat) {
+      progressDockHost.style.visibility = "hidden";
+      progressDockRoot.replaceChildren();
+      reportProgressDockBounds();
+      return;
+    } else if (notDismissed[0].stale) {
+      // Home / unbound view with only stale tasks: hide automatically.
+      progressDockHost.style.visibility = "hidden";
+      progressDockRoot.replaceChildren();
+      reportProgressDockBounds();
+      return;
+    }
+
+    const activeTasks = notDismissed.filter((t) => t.active);
+    let visibleTasks;
+    if (matchedTask) {
+      visibleTasks = [matchedTask, ...bgActiveTasks];
+    } else if (activeTasks.length > 0) {
+      const keptSelected = dockSelectedKey
+        ? notDismissed.find((t) => t.key === dockSelectedKey && !t.active)
+        : null;
+      visibleTasks = keptSelected ? [...activeTasks, keptSelected] : activeTasks;
+    } else {
+      visibleTasks = [notDismissed[0]];
+    }
+
+    let currentTask = visibleTasks.find((t) => t.key === dockSelectedKey);
+    if (!currentTask) {
+      currentTask = matchedTask || visibleTasks[0];
+      dockSelectedKey = currentTask.key;
+    }
+
+    const { latest, planItems, doneCount, allDone, stageTone } = currentTask;
+    const stageKey = latest.stage ? `overlay.progressStage.${latest.stage}` : "";
+    const stageLabel = stageKey ? tr(stageKey) : "";
+
+    if (dockCollapsed) {
+      let pillText;
+      let pillTone = stageTone;
+      let pillExtra = null;
+      if (isBgOnlyMode) {
+        pillText = `后台 ${bgActiveTasks.length} 个`;
+        pillTone = bgActiveTasks.some((t) => t.hasBlocked)
+          ? "danger"
+          : bgActiveTasks.some((t) => t.active)
+            ? "cobalt"
+            : "ok";
+      } else {
+        pillText = planItems.length > 0
+          ? tr("overlay.progressSteps", { done: doneCount, total: planItems.length })
+          : (stageLabel && stageLabel !== stageKey ? stageLabel : tr("overlay.progressTitle"));
+        if (bgActiveTasks.length > 0) {
+          pillExtra = `· 后台 ${bgActiveTasks.length}`;
+        }
+      }
+      const pillChildren = [
+        el("span", { class: "gb-dock-dot", "data-tone": pillTone }),
+        el("span", { text: pillText }),
+      ];
+      if (pillExtra) {
+        pillChildren.push(el("span", { class: "gb-dock-pill-count", text: pillExtra }));
+      }
+      const pill = el("button", {
+        type: "button",
+        class: "gb-dock-pill",
+        title: tr("overlay.progressExpand"),
+        "aria-label": tr("overlay.progressExpand"),
+      }, pillChildren);
+      pill.addEventListener("click", (event) => {
+        event.stopPropagation();
+        dockCollapsed = false;
+        dockAutoCollapsed = false;
+        if (!matchedTask) {
+          dockManualExpandChat = curPath;
+        }
+        renderProgressDock();
+      });
+      progressDockRoot.replaceChildren(pill);
+      progressDockHost.style.visibility = "visible";
+      reportProgressDockBounds();
+      return;
+    }
+
+    const tags = [];
+    if (stageLabel && stageLabel !== stageKey) {
+      tags.push(el("span", { class: "gb-chip", "data-tone": stageTone, text: stageLabel }));
+    } else {
+      tags.push(el("span", { class: "gb-chip", "data-tone": "neutral", text: tr("overlay.progressTitle") }));
+    }
+    if (planItems.length > 0) {
+      tags.push(el("span", {
+        class: "gb-chip",
+        "data-tone": allDone ? "ok" : "cobalt",
+        text: tr("overlay.progressSteps", { done: doneCount, total: planItems.length }),
+      }));
+    }
+    if (currentTask.stale) {
+      tags.push(el("span", { class: "gb-chip", "data-tone": "neutral", text: "已静默" }));
+    }
+    if (latest.needAttention) {
+      tags.push(el("span", { class: "gb-chip", "data-tone": "warn", text: tr("overlay.progressAttention") }));
+    }
+
+    const collapseBtn = el("button", {
+      type: "button",
+      class: "gb-dock-icon-btn",
+      title: tr("overlay.progressCollapse"),
+      "aria-label": tr("overlay.progressCollapse"),
+      text: "—",
+    });
+    collapseBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      dockCollapsed = true;
+      dockAutoCollapsed = false;
+      dockManualExpandChat = null;
+      renderProgressDock();
+    });
+    const dismissTask = (task) => {
+      const st = dockTaskStates.get(task.key);
+      if (st) {
+        st.dismissed = true;
+      } else {
+        dockTaskStates.set(task.key, {
+          dismissed: true,
+          lastUpdateId: task.latest.id || "",
+          lastAllDone: task.allDone,
+          lastNeedAttention: Boolean(task.latest.needAttention),
+          lastPlanSet: task.latestPlanSet,
+          lastUpdatedAtMs: task.updatedAtMs,
+        });
+      }
+      const idx = dockDismissOrder.indexOf(task.key);
+      if (idx >= 0) dockDismissOrder.splice(idx, 1);
+      dockDismissOrder.push(task.key);
+      persistDismissedStore();
+      if (dockSelectedKey === task.key) dockSelectedKey = null;
+      if (dockManualShowKey === task.key) dockManualShowKey = null;
+      dockManualExpandChat = null;
+      renderProgressDock();
+    };
+    const closeBtn = el("button", {
+      type: "button",
+      class: "gb-dock-icon-btn",
+      title: tr("overlay.close"),
+      "aria-label": tr("overlay.close"),
+      text: "×",
+    });
+    closeBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      dismissTask(currentTask);
+    });
+
+    const cardChildren = [
+      el("div", { class: "gb-dock-head" }, [
+        el("div", { class: "gb-dock-head-left" }, tags),
+        el("div", { class: "gb-dock-actions" }, [collapseBtn, closeBtn]),
+      ]),
+    ];
+
+    if (visibleTasks.length > 1) {
+      const tabRow = el("div", { class: "gb-dock-tabs", role: "tablist" });
+      for (const task of visibleTasks) {
+        const isCurrentChat = Boolean(hasConcreteChat && task.sessionPath === curPath);
+        const tabCloseBtn = el("button", {
+          type: "button",
+          class: "gb-dock-tab-close",
+          title: tr("overlay.close"),
+          "aria-label": tr("overlay.close"),
+          text: "×",
+        });
+        tabCloseBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          dismissTask(task);
+        });
+        const tabChildren = [
+          el("span", { class: "gb-dock-dot", "data-tone": task.stageTone }),
+          el("span", { class: "gb-dock-tab-label", text: task.label }),
+        ];
+        if (task.planItems.length > 0) {
+          tabChildren.push(el("span", {
+            class: "gb-dock-tab-count",
+            text: `${task.doneCount}/${task.planItems.length}`,
+          }));
+        }
+        tabChildren.push(tabCloseBtn);
+        const tabItem = el("div", {
+          class: "gb-dock-tab",
+          role: "tab",
+          tabindex: "0",
+          "aria-selected": task.key === currentTask.key ? "true" : "false",
+          "data-active": task.key === currentTask.key ? "true" : null,
+          "data-current": isCurrentChat ? "true" : null,
+          title: task.latest.summary || task.label,
+        }, tabChildren);
+        tabItem.addEventListener("click", (event) => {
+          event.stopPropagation();
+          dockSelectedKey = task.key;
+          if (!matchedTask) dockManualExpandChat = curPath;
+          renderProgressDock();
+        });
+        tabItem.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            dockSelectedKey = task.key;
+            if (!matchedTask) dockManualExpandChat = curPath;
+            renderProgressDock();
+          }
+        });
+        tabRow.append(tabItem);
+      }
+      cardChildren.push(tabRow);
+    }
+
+    if (latest.summary) {
+      cardChildren.push(el("p", { class: "gb-dock-summary", text: String(latest.summary) }));
+    }
+    if (planItems.length > 0) {
+      const glyphMap = { done: "✓", in_progress: "●", blocked: "!", pending: "○" };
+      const ul = el("ul", { class: "gb-dock-plan" });
+      for (const it of planItems) {
+        const st = it.status || "pending";
+        ul.append(
+          el("li", { class: "gb-dock-item", "data-status": st }, [
+            el("span", { class: "gb-dock-glyph", text: glyphMap[st] || "○" }),
+            el("span", { text: String(it.item) }),
+          ])
+        );
+      }
+      cardChildren.push(ul);
+    }
+
+    const card = el("div", {
+      class: "gb-dock-card",
+      "data-attention": latest.needAttention ? "true" : null,
+    }, cardChildren);
+
+    progressDockRoot.replaceChildren(card);
+    progressDockHost.style.visibility = "visible";
+    reportProgressDockBounds();
+  }
+
   // Only the current capsule accepts pointer input. The native host gets
   // geometry, never animation frames or a copy of the rendered pixels.
   function trackToolbarBounds() {
@@ -8132,6 +9046,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     toolbarFlight?.cancel();
     toolbarFlight = null;
     if (layout?.depart) {
+      if (progressDockHost) progressDockHost.style.visibility = "hidden";
       cancelShuttle();
       const r = bottomHost.getBoundingClientRect();
       const left = r.left + layout.offsetX, top = r.top + layout.offsetY;
@@ -8149,10 +9064,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       cancelShuttle();
       lastStableRect = null;
       lastBounds = "";
+      lastProgressBounds = "";
       state.islandExpanded = islandHovered = false;
       clearTimeout(islandHoverTimer);
       if (!layout) {
         bottomHost.style.visibility = "hidden";
+        if (progressDockHost) progressDockHost.style.visibility = "hidden";
         return;
       }
     }
@@ -8164,6 +9081,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       syncAnchors(false);
     }
     trackToolbarBounds();
+    renderProgressDock();
+    if (layout.reset && state.dashboard?.service?.state === "ready" && state.dashboard?.connections?.length) {
+      readDesktopConnector();
+    }
   }
 
   function syncAnchors(forceRescan = false) {
@@ -8171,6 +9092,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       // Keep the two native WebViews mutually exclusive.
       if (toolbarOnly) {
         if (!bottomHost.parentElement) document.body.append(bottomHost);
+        if (progressDockHost && !progressDockHost.parentElement) document.body.append(progressDockHost);
         if (!toolbarLayout || shuttleState.active || toolbarFlight) return;
         const target = resolveLiveTarget(toolbarLayout.home);
         const left = Math.round(target.cx - target.width / 2);
@@ -9984,6 +10906,85 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     });
 
     const dash = state.dashboard;
+    const renderDesktopProgressCard = (d) => {
+      const updates = Array.isArray(d?.progressUpdates) ? d.progressUpdates : [];
+      if (updates.length === 0) return null;
+      const latest = updates[0];
+      const stageKey = latest.stage ? `overlay.progressStage.${latest.stage}` : "";
+      const stageLabel = stageKey ? tr(stageKey) : "";
+      const stageTone = latest.stage === "blocked" ? "danger" : latest.stage === "verify" ? "ok" : "cobalt";
+      const planItems = Array.isArray(latest.plan) ? latest.plan : [];
+      const doneCount = planItems.filter((it) => it && it.status === "done").length;
+      const tags = [el("span", { class: "gb-chip", "data-tone": "neutral", text: tr("overlay.progressTitle") })];
+      if (stageLabel && stageLabel !== stageKey) {
+        tags.push(el("span", { class: "gb-chip", "data-tone": stageTone, text: stageLabel }));
+      }
+      if (latest.step) {
+        tags.push(el("span", { class: "gb-chip", "data-tone": "neutral", text: String(latest.step) }));
+      }
+      if (planItems.length > 0) {
+        tags.push(
+          el("span", {
+            class: "gb-chip",
+            "data-tone": doneCount === planItems.length ? "ok" : "cobalt",
+            text: tr("overlay.progressSteps", { done: doneCount, total: planItems.length }),
+          })
+        );
+      }
+      if (latest.needAttention) {
+        tags.push(el("span", { class: "gb-chip", "data-tone": "warn", text: tr("overlay.progressAttention") }));
+      }
+      const box = el(
+        "div",
+        {
+          class: "gb-progress-box",
+          "data-attention": latest.needAttention ? "true" : null,
+        },
+        [
+          el("div", { class: "gb-progress-head" }, [
+            el("div", { class: "gb-progress-tags" }, tags),
+            el("span", { class: "gb-note-time", text: formatTime(latest.createdAt) }),
+          ]),
+          latest.summary ? el("p", { class: "gb-progress-summary", text: String(latest.summary) }) : null,
+        ]
+      );
+      if (planItems.length > 0) {
+        const glyphMap = { done: "✓", in_progress: "▶", blocked: "!", pending: "○" };
+        const ul = el("ul", { class: "gb-progress-plan" });
+        for (const it of planItems) {
+          if (!it || !it.item) continue;
+          const st = it.status || "pending";
+          ul.append(
+            el("li", { class: "gb-progress-plan-item", "data-status": st }, [
+              el("span", { text: glyphMap[st] || "○" }),
+              el("span", { text: String(it.item) }),
+            ])
+          );
+        }
+        box.append(ul);
+      }
+      if (updates.length > 1) {
+        const older = updates.slice(1, 6);
+        const listEl = el("div", { class: "gb-progress-history-list" });
+        for (const item of older) {
+          const oStage = item.stage ? tr(`overlay.progressStage.${item.stage}`) : "";
+          const label = [oStage, item.step || item.summary || ""].filter(Boolean).join(" · ");
+          listEl.append(
+            el("div", { class: "gb-progress-history-row" }, [
+              el("span", { text: label }),
+              el("span", { class: "gb-note-time", text: formatTime(item.createdAt) }),
+            ])
+          );
+        }
+        box.append(
+          el("details", { class: "gb-progress-history" }, [
+            el("summary", { text: tr("overlay.progressHistory", { count: older.length }) }),
+            listEl,
+          ])
+        );
+      }
+      return box;
+    };
     const titleWrap = el("div", { class: "gb-drawer-title" }, [
       svgIcon(contextInvalidated ? "refresh" : isSetup ? "terminal" : isSettings ? "sliders" : isNotes ? "message" : "clock", 14),
       el("span", { text: drawerTitle }),
@@ -11160,8 +12161,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         }
         wrap.append(list);
       }
+      const progressBox = desktop ? renderDesktopProgressCard(dash) : null;
+      if (progressBox) wrap.append(progressBox);
       body.append(wrap);
     } else {
+      const progressBox = desktop ? renderDesktopProgressCard(dash) : null;
+      if (progressBox) body.append(progressBox);
       if (state.activities.length === 0) {
         body.append(el("div", { class: "gb-empty", text: tr("overlay.recordsEmpty") }));
       } else {
@@ -12434,6 +13439,33 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         right.append(notesBtn);
       }
 
+      if (toolbarOnly && dockHiddenCount > 0) {
+        const reopenBtn = el(
+          "button",
+          {
+            type: "button",
+            class: "gb-bar-btn gb-bar-icon-btn",
+            "data-action": "reopen-progress-dock",
+            "data-tone": dockHiddenActiveCount > 0 ? "cobalt" : null,
+            "aria-label": tr("overlay.progressTitle"),
+            title: dockHiddenActiveCount > 0
+              ? `恢复最近关闭的进度（${dockHiddenActiveCount} 个进行中）`
+              : "恢复最近关闭的进度",
+          },
+          dockHiddenActiveCount > 0
+            ? [
+                svgIcon("spark", 13),
+                el("span", { class: "gb-bar-count", text: String(dockHiddenActiveCount) }),
+              ]
+            : [svgIcon("spark", 13)]
+        );
+        reopenBtn.addEventListener("click", (event) => {
+          event.stopPropagation();
+          reopenProgressDock();
+        });
+        right.append(reopenBtn);
+      }
+
       // 唯一的权限与项目设置入口：用语义图标 + 色彩表达权限状态，文字仅保留项目名（仅会话覆盖时附短标）
       let settingsLabel = tr("overlay.barSettings");
       let settingsIcon = "sliders";
@@ -13617,6 +14649,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     syncAnchors();
     renderTop();
     renderBottom();
+    renderProgressDock();
     syncInlineProgressCard();
   }
 
@@ -14337,7 +15370,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             : null,
           apps: state.approvals.map((a) => [a.id, a.status, a.source]),
           notes: (state.dashboard?.ownerNotes ?? []).map((n) => [n.id, n.status, n.from]),
-          progress: (state.dashboard?.progressUpdates ?? []).slice(0, 6).map((p) => [p.id, p.stage, p.needAttention]),
+          desktopChatPath: state.dashboard?.desktopChatPath ?? null,
+          progress: (state.dashboard?.progressUpdates ?? []).slice(0, 20).map((p) => [p.id, p.stage, p.needAttention]),
           acts: state.activities.slice(0, 8).map((a) => `${a.id}:${a.status}`),
         });
         if (!silent || nextSig !== lastSilentSig) {
@@ -14697,6 +15731,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         refreshAll(false, true);
       }
     }, 1200);
+    if (toolbarOnly) {
+      chatWatchTimer = setInterval(() => {
+        if (
+          !destroyed &&
+          !document.hidden &&
+          toolbarLayout &&
+          !toolbarLayout.depart &&
+          state.dashboard?.service?.state === "ready" &&
+          state.dashboard?.connections?.length
+        ) {
+          readDesktopConnector();
+        }
+      }, 300);
+    }
   } else if (transport.mode === "extension") {
     const scheduleLivePoll = () => {
       if (destroyed || isExtensionContextInvalidated(state.transportError)) return;
@@ -14798,6 +15846,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     pendingResolve?.();
     topHost.remove();
     bottomHost.remove();
+    progressDockHost?.remove();
+    if (progressBoundsFrame) cancelAnimationFrame(progressBoundsFrame);
+    if (dockSuppressTimer) clearTimeout(dockSuppressTimer);
+    if (dockExpiryTimer) clearTimeout(dockExpiryTimer);
+    if (chatWatchTimer) { clearInterval(chatWatchTimer); chatWatchTimer = null; }
   }
 
   const onOverlayReplace = (ev) => {

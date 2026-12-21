@@ -102,8 +102,21 @@ def dwm_transparency_available() -> bool:
         return False
 
 
-def _clip_window_region(hwnd: int, box):
-    """Clip hwnd to a rounded capsule rect (x1, y1, x2, y2), empty rect, or None to clear."""
+def _make_round_rgn(gdi, box, max_radius=None):
+    x1, y1, x2, y2 = box[:4]
+    if x2 <= x1 or y2 <= y1:
+        return None
+    diameter = max(2, min(x2 - x1, y2 - y1))
+    if max_radius is not None:
+        diameter = min(diameter, max(2, int(max_radius) * 2))
+    gdi.CreateRoundRectRgn.restype = ctypes.c_void_p
+    return ctypes.c_void_p(
+        gdi.CreateRoundRectRgn(x1, y1, x2 + 1, y2 + 1, diameter, diameter)
+    )
+
+
+def _clip_window_region(hwnd: int, box, extra_box=None):
+    """Clip hwnd to capsule rect (x1, y1, x2, y2) optionally unioned with extra_box (x1, y1, x2, y2, radius)."""
     if not hwnd:
         return False
     gdi = ctypes.windll.gdi32
@@ -112,30 +125,47 @@ def _clip_window_region(hwnd: int, box):
     user.SetWindowRgn.restype = ctypes.c_int
     if box is None:
         return bool(user.SetWindowRgn(ctypes.c_void_p(hwnd), None, 1))
-    x1, y1, x2, y2 = box
-    if x2 <= x1 or y2 <= y1:
-        gdi.CreateRectRgn.argtypes = (
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-        )
-        gdi.CreateRectRgn.restype = ctypes.c_void_p
-        region = ctypes.c_void_p(gdi.CreateRectRgn(0, 0, 0, 0))
+    gdi.CreateRectRgn.argtypes = (
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+    )
+    gdi.CreateRectRgn.restype = ctypes.c_void_p
+    gdi.CreateRoundRectRgn.argtypes = (
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+    )
+    gdi.CreateRoundRectRgn.restype = ctypes.c_void_p
+    gdi.CombineRgn.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_int,
+    )
+    gdi.CombineRgn.restype = ctypes.c_int
+    gdi.DeleteObject.argtypes = (ctypes.c_void_p,)
+    gdi.DeleteObject.restype = ctypes.c_int
+    rgn1 = _make_round_rgn(gdi, box)
+    rgn2 = (
+        _make_round_rgn(gdi, extra_box, extra_box[4] if len(extra_box) > 4 else 14)
+        if extra_box
+        else None
+    )
+    if rgn1 and rgn2:
+        gdi.CombineRgn(rgn1, rgn1, rgn2, 2)  # RGN_OR
+        gdi.DeleteObject(rgn2)
+        region = rgn1
+    elif rgn1:
+        region = rgn1
+    elif rgn2:
+        region = rgn2
     else:
-        diameter = max(2, min(x2 - x1, y2 - y1))
-        gdi.CreateRoundRectRgn.argtypes = (
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-        )
-        gdi.CreateRoundRectRgn.restype = ctypes.c_void_p
-        region = ctypes.c_void_p(
-            gdi.CreateRoundRectRgn(x1, y1, x2 + 1, y2 + 1, diameter, diameter)
-        )
+        region = ctypes.c_void_p(gdi.CreateRectRgn(0, 0, 0, 0))
     if not region:
         return False
     if user.SetWindowRgn(ctypes.c_void_p(hwnd), region, 1):
@@ -152,11 +182,15 @@ class ToolbarHost:
         self.api = api
         self.wake = wake
         self.window = self.hwnd = self.webview_hwnd = self.frame = None
+        self.progress_frame = None
+        self.progress_clip = None
+        self.capsule_clip = (0, 0, 0, 0)
         self.ready = False
         self.failed = False
         self.scene = self.viewport = self.departure_end = None
         self.window_size = None
         self.clip_box = ()
+        self._clip_key = ()
         self.serial = 0
         self.interactive = False
         self.lock = threading.Lock()
@@ -222,8 +256,11 @@ class ToolbarHost:
         self.interactive = False
         self.scene = self.viewport = self.departure_end = None
         self.window_size = None
-        self.frame = self.chat = None
+        self.frame = self.progress_frame = self.chat = None
+        self.progress_clip = None
+        self.capsule_clip = (0, 0, 0, 0)
         self.clip_box = ()
+        self._clip_key = ()
         form = getattr(self.window, "native", None)
         if form is not None:
             try:
@@ -235,20 +272,22 @@ class ToolbarHost:
         else:
             log.warning(reason)
 
-    def _apply_clip(self, box, *, force=False) -> bool:
+    def _apply_clip(self, box, extra_box=None, *, force=False) -> bool:
+        key = (box, extra_box)
         if not self.hwnd:
             return False
-        if not force and box == self.clip_box:
+        if not force and key == self._clip_key:
             return True
         targets = [self.hwnd]
         if self.webview_hwnd and self.webview_hwnd != self.hwnd:
             targets.append(self.webview_hwnd)
         for target in targets:
-            if not _clip_window_region(target, box):
+            if not _clip_window_region(target, box, extra_box):
                 self._fallback_to_native(
                     "Window region clipping unavailable for Gemini toolbar; falling back to native island"
                 )
                 return False
+        self._clip_key = key
         self.clip_box = box
         return True
 
@@ -323,8 +362,12 @@ class ToolbarHost:
         if not self.ready or not self.hwnd:
             return
         try:
+            pos = gui.GetCursorPos()
             frame = self.frame
-            inside = bool(frame and capsule_contains(frame[0], gui.GetCursorPos()))
+            pframe = self.progress_frame
+            inside = bool(frame and capsule_contains(frame[0], pos)) or bool(
+                pframe and rect_contains(pframe, pos)
+            )
             if inside == self.interactive:
                 return
             style = gui.GetWindowLong(self.hwnd, c.GWL_EXSTYLE)
@@ -353,16 +396,22 @@ class ToolbarHost:
                 if viewport is None:
                     self.pointer_timer.Stop()
                     self._restore_click_through()
+                    self.capsule_clip = (0, 0, 0, 0)
+                    self.progress_clip = None
                     form.Hide()
-                    if not self._apply_clip((0, 0, 0, 0)):
+                    if not self._apply_clip((0, 0, 0, 0), None):
                         return
                 else:
                     depart = bool(layout and layout.get("depart"))
                     if depart:
-                        if not self._apply_clip(None):
+                        self.capsule_clip = None
+                        self.progress_clip = None
+                        if not self._apply_clip(None, None):
                             return
                     elif (layout and layout.get("reset")) or self.clip_box is None:
-                        if not self._apply_clip((0, 0, 0, 0)):
+                        self.capsule_clip = (0, 0, 0, 0)
+                        self.progress_clip = None
+                        if not self._apply_clip((0, 0, 0, 0), None):
                             return
                     x, y, w, h = (round(v) for v in viewport)
                     was_hidden = not form.Visible
@@ -379,7 +428,7 @@ class ToolbarHost:
                         active_clip = (
                             (0, 0, 0, 0) if self.clip_box in ((), None) else self.clip_box
                         )
-                        if not self._apply_clip(active_clip, force=True):
+                        if not self._apply_clip(active_clip, self.progress_clip, force=True):
                             return
                 self._pointer()
                 # Never wait for JS on the tracking thread or the WinForms loop.
@@ -400,7 +449,22 @@ class ToolbarHost:
         def update():
             if generation != self.serial or not self.ready or self.departure_end:
                 return
-            self._apply_clip(box)
+            self.capsule_clip = box
+            self._apply_clip(self.capsule_clip, self.progress_clip)
+
+        self.window.native.BeginInvoke(Action(update))
+
+    def clip_progress(self, generation, box):
+        from System import Action
+
+        if not self.ready or not self.window or generation != self.serial:
+            return
+
+        def update():
+            if generation != self.serial or not self.ready or self.departure_end:
+                return
+            self.progress_clip = box
+            self._apply_clip(self.capsule_clip, self.progress_clip)
 
         self.window.native.BeginInvoke(Action(update))
 
@@ -440,7 +504,8 @@ class ToolbarHost:
             or bool(self.departure_end)
         )
         if reset:
-            self.frame = self.chat = None
+            self.frame = self.progress_frame = self.chat = None
+            self.progress_clip = None
         self.departure_end = None
         self.scene, self.viewport = scene, viewport
         self.serial += 1
@@ -453,7 +518,8 @@ class ToolbarHost:
         now = time.monotonic()
         if self.departure_end and now < self.departure_end:
             return
-        self.frame = self.chat = None
+        self.frame = self.progress_frame = self.chat = None
+        self.progress_clip = None
         self.serial += 1
         if minimized and dot and not self.departure_end:
             x, y, w, h = self.viewport
@@ -482,6 +548,12 @@ def capsule_contains(rect, point):
     radius = min(w, h) / 2
     nearest = min(x + w - radius, max(x + radius, px))
     return (px - nearest) ** 2 + (py - y - h / 2) ** 2 <= radius**2
+
+
+def rect_contains(rect, point):
+    x, y, w, h = rect
+    px, py = point
+    return x <= px < x + w and y <= py < y + h
 
 
 class ToolbarApi:
@@ -523,6 +595,35 @@ class ToolbarApi:
             min(h, round(scale * (top + height)) + pad),
         )
         host.clip_capsule(generation, clip_box)
+
+    def progress_bounds(self, generation, left, top, width, height, radius=14):
+        host = self._host
+        scene = host.scene
+        if not scene or generation != host.serial or host.departure_end:
+            return
+        if width <= 0 or height <= 0:
+            host.progress_frame = None
+            host.clip_progress(generation, None)
+            return
+        (x, y, w, h), scale, _, _ = scene
+        if not (0 < width <= w / scale + 48 and 0 < height <= h / scale + 48):
+            return
+        rect = (
+            x + round(scale * left),
+            y + round(scale * top),
+            round(width * scale),
+            round(height * scale),
+        )
+        host.progress_frame = rect
+        pad = max(2, round(4 * scale))
+        clip_box = (
+            max(0, round(scale * left) - pad),
+            max(0, round(scale * top) - pad),
+            min(w, round(scale * (left + width)) + pad),
+            min(h, round(scale * (top + height)) + pad),
+            max(4, round(radius * scale)),
+        )
+        host.clip_progress(generation, clip_box)
 
     def dispatch(self, request):
         if request.get("op") not in {

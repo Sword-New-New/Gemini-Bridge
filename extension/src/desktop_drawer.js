@@ -7,6 +7,7 @@ function desktopTransport() {
   return {
     mode: "desktop",
     managed: true,
+    defaultConnectorName: "Gemini Bridge Laptop",
     getDashboard: () => api.getDashboard(),
     listApprovals: api.listApprovals,
     listActivity: api.listActivity,
@@ -32,6 +33,7 @@ export function mountToolbar() {
       connectorState: (name, cid) => native.connector_state(name, cid || ""),
       moveAnchor: (dx, dy, final) => native.move_anchor(dx, dy, final),
       reportBounds: (...args) => native.toolbar_bounds(...args),
+      reportProgressBounds: (...args) => native.progress_bounds?.(...args),
       setConnector: (name, active, cid) => native.set_connector(name, active, cid || ""),
       supportsTickets: true,
     };
