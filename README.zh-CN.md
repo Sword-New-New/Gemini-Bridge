@@ -4,6 +4,21 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
+> **说明（`custom/v0.3.0` 个人定制分支）** — 基于上游 `v0.2.9`（`2854ea9`）的改动：
+> - **桌面端悬浮实时进度条**（`extension/src/bridge_overlay.js`、`extension/src/desktop_drawer.js`、`backend/gemini_bridge/desktop_toolbar.py`）：
+>   - 支持双区域窗口裁剪与点击穿透，卡片与收起态胶囊可自由拖动（按左/右锚点记忆位置、限制在窗口边界内、双击顶栏复位）。
+>   - 修复 `—`（收起）、`×`（关闭）及胶囊展开按钮失效问题（改为 `addEventListener("click", ...)`，原 `onClick` 传入 `el()` 无效）。
+>   - 支持多任务聚合与顶部标签栏切换（按 `cid + sessionPath` 分组；无 `sessionPath` 时按 `cid + projectId` 及计划重合度 ≥ 50% 合并），每个标签支持单独 `×` 关闭。
+>   - 绑定当前 Gemini 会话窗口并加速切换（`desktopChatPath` 变更立即切换，`300ms` 轻量 UIA 探测）：有绑定任务的窗口自动展开对应卡片；无绑定任务且后台有活跃任务时自动收起为 `后台 N 个` 小胶囊（无活跃任务则隐藏）。
+>   - 30 分钟静默过期（超时不再计入活跃 / 后台计数，收到新更新自动恢复）与关闭状态持久化（`localStorage`，重启不复活）；新任务（步骤重合度 < 50%）、完成后再启动、`needAttention` 升级、静默后新更新仍会自动重新弹出。
+>   - 胶囊条恢复按钮（`spark` 图标）仅在有未过期的已关闭任务时显示，**每次点击只恢复 1 个**（优先当前窗口，否则最近关闭的任务）。
+>   - 保留 `ToolbarHost.clip_box` 字段兼容原有单测，内部使用 `_clip_key` 做双区域缓存去重。
+> - **更严格的逐项划掉进度提醒**（`backend/gemini_bridge/service.py`、`backend/gemini_bridge/permission_engine.py`、`backend/tests/test_progress.py`）：
+>   - 在 MCP 指令和 `report_progress` 工具说明中要求保持步骤文案稳定、每完成一项立刻标 `done`、最终回复前必发收尾更新（`stage="verify"`）。
+>   - 移除 `_record_progress_cadence()` 中原本的 `(skip if wrapping up)`，改为收尾必发提醒，并将 `_PROGRESS_HINT_CALLS` 从 `4` 调至 `3`。
+> - **此前定制（`dc7fe96`）**：默认 MCP 服务名与桌面端快速激活名设为 `Gemini Bridge Laptop`（`service.py`、`desktop_drawer.js`，换机使用请改名）；支持中文/磁盘根目录工作区命名与工作区重命名（`cli.py`、`workspace_admin.py`、`desktop_ui.py`）。
+> - **工位/多机同步步骤**：拉取 `custom/v0.3.0` 后，如非笔记本请修改 `Gemini Bridge Laptop` 名称，将对应后端文件与 `extension/src/{bridge_overlay,desktop_drawer}.js` 覆盖到 `install\venv\Lib\site-packages\gemini_bridge\`（及 `ui_assets\`）并重启 **Gemini Bridge**。
+
 让 Gemini 网页与官方 Gemini 桌面客户端在你的 **Linux、macOS 或 Windows** 电脑上读项目、改文件和运行命令。你可以在对话中查看改动、批准一次，或停止正在运行的本机命令。
 
 ## 复制给本机 Agent 安装

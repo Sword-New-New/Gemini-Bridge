@@ -4,6 +4,21 @@
 
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
+> **Note (`custom/v0.3.0` fork branch)** — Personal customizations ported on top of upstream `v0.2.9` (`2854ea9`):
+> - **Floating live progress dock (desktop)** (`extension/src/bridge_overlay.js`, `extension/src/desktop_drawer.js`, `backend/gemini_bridge/desktop_toolbar.py`):
+>   - Dual-region window clipping & click-through for a draggable floating task progress card/pill (position saved per left/right anchor, double-click header to reset, clamped within window bounds).
+>   - Working collapse (`—`) / expand pill and close (`×`) buttons using `addEventListener("click", ...)` (fixing dead `onClick` props passed to `el()`).
+>   - Multi-task grouping & tab bar (`cid + sessionPath`, or `cid + projectId` + plan overlap ≥ 50% when `sessionPath` is absent), with per-tab close buttons (`×`).
+>   - Auto-switch bound to the active Gemini chat (`desktopChatPath`, polled every `300ms` via non-blocking UIA read + immediate update on switch): expands the bound chat's task; on unbound chats auto-collapses to a `后台 N 个` pill when background tasks are active (hides otherwise).
+>   - 30-minute stale TTL (silent tasks leave `active` / background count, reviving if a new update arrives) and persisted dismiss state (`localStorage`) so closed tasks stay hidden across updates and restarts; new tasks / completion re-runs / `needAttention` escalation / plan change (< 50% overlap) / post-stale updates still auto-reopen.
+>   - Reopen button in the toolbar pill restores **one** task at a time (current chat first, otherwise most recently dismissed fresh task).
+>   - Keeps `ToolbarHost.clip_box` compatible with existing unit tests using an internal `_clip_key` cache.
+> - **Stricter step checklist updates** (`backend/gemini_bridge/service.py`, `backend/gemini_bridge/permission_engine.py`, `backend/tests/test_progress.py`):
+>   - Updated MCP instructions and `report_progress` docstring to require keeping step labels stable, crossing off completed items as they finish, and sending a closing `stage="verify"` update before the final reply.
+>   - Replaced `(skip if wrapping up)` in `_record_progress_cadence()` with a closing-update reminder and lowered `_PROGRESS_HINT_CALLS` from `4` to `3`.
+> - **Earlier local customizations (`dc7fe96`)**: MCP server name and desktop default connector name set to `Gemini Bridge Laptop` (`service.py`, `desktop_drawer.js` — rename on other machines), CJK/root workspace ID support, and workspace renaming (`cli.py`, `workspace_admin.py`, `desktop_ui.py`).
+> - **Deploying to another machine**: After pulling `custom/v0.3.0`, rename `Gemini Bridge Laptop` if needed, copy the updated `backend/gemini_bridge/*.py` files and `extension/src/{bridge_overlay,desktop_drawer}.js` into `install/venv/Lib/site-packages/gemini_bridge/` (and `ui_assets/`), then restart **Gemini Bridge**.
+
 Connect Gemini Web and the official Gemini Desktop client to your **Linux, macOS, or Windows** machine so Gemini can read projects, edit files, inspect Git repos, and run local commands—while you review diffs, approve one action at a time, or stop running commands right from the conversation.
 
 Zero port-forwarding and zero VPS required: works out of the box with a free **Cloudflare Quick Tunnel**, or bring your own reverse proxy / Tailscale Funnel / Cloudflare Named Tunnel via `serve` or `tunnel`.
