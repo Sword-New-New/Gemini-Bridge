@@ -204,6 +204,26 @@ class _PeerState:
         return BACKOFF_STEPS[idx]
 
 
+_direct_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _should_bypass_proxy(url: str) -> bool:
+    try:
+        host = (urlsplit(url).hostname or "").strip().lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in ("localhost", "127.0.0.1", "::1") or host.endswith(".ts.net"):
+        return True
+    parts = host.split(".")
+    if len(parts) == 4 and all(p.isdigit() for p in parts):
+        a, b = int(parts[0]), int(parts[1])
+        if a == 100 and 64 <= b <= 127:  # Tailscale CGNAT range
+            return True
+    return False
+
+
 class PeerProgressCache:
     """Non-blocking background fetcher for configured peers."""
 
@@ -211,6 +231,11 @@ class PeerProgressCache:
         self._timeout = timeout
         self._lock = threading.Lock()
         self._states: dict[tuple[str, str], _PeerState] = {}
+
+    def _open_url(self, req):
+        if _should_bypass_proxy(req.full_url):
+            return _direct_opener.open(req, timeout=self._timeout)
+        return urllib.request.urlopen(req, timeout=self._timeout)
 
     def _fetch_one(self, state_key: tuple[str, str], peer: dict, self_id: str) -> None:
         req = urllib.request.Request(
@@ -224,7 +249,7 @@ class PeerProgressCache:
         ok = False
         new_items: list[dict] = []
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            with self._open_url(req) as resp:
                 if resp.status == 200:
                     raw = resp.read(MAX_FEED_BYTES + 1)
                     if len(raw) <= MAX_FEED_BYTES:
