@@ -12303,7 +12303,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     const hostEl = card.hideEl || card.cardEl;
     state.handledCardEls.add(card.cardEl);
     if (hostEl) state.handledCardEls.add(hostEl);
-    state.handledFingerprints.set(card.fingerprint, Date.now());
+    setBoundedMap(state.handledFingerprints, card.fingerprint, Date.now(), 500);
     state.detectedConsentCards = state.detectedConsentCards.filter(
       (c) => c.cardEl !== card.cardEl && (c.hideEl || c.cardEl) !== hostEl
     );
@@ -14563,9 +14563,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const maxScroll = Math.max(0, convViewport.scrollHeight - (Number(convViewport.clientHeight) || 0));
       if (viewState.userScrolledUp && prevScrollTop !== null) {
         const keepTop = Math.min(prevScrollTop, maxScroll);
+        viewState.autoScrollUntil = Date.now() + 180;
         convViewport.scrollTop = keepTop;
         viewState.lastScrollTop = keepTop;
       } else {
+        viewState.autoScrollUntil = Date.now() + 180;
         convViewport.scrollTop = maxScroll;
         viewState.lastScrollTop = maxScroll;
         const scrollDelta = prevScrollTop !== null ? maxScroll - prevScrollTop : 0;
@@ -14697,7 +14699,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           if (targetBtn) {
             state.handledCardEls.add(card.cardEl);
             if (hostEl) state.handledCardEls.add(hostEl);
-            state.handledFingerprints.set(card.fingerprint, now);
+            setBoundedMap(state.handledFingerprints, card.fingerprint, now, 500);
             safeClickHiddenCardButton(card, targetBtn);
             continue;
           }
@@ -15276,10 +15278,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (hasDashSummary) {
         const lt = isCurrentSessionItem(dash?.lastToolCall) ? dash?.lastToolCall : null;
         if (!state.lastToolCallSeeded) {
-          if (lt?.id) state.seenToolCallIds.add(lt.id);
+          if (lt?.id) addBoundedSet(state.seenToolCallIds, lt.id, 1000);
           state.lastToolCallSeeded = true;
         } else if (lt?.id && !state.seenToolCallIds.has(lt.id)) {
-          state.seenToolCallIds.add(lt.id);
+          addBoundedSet(state.seenToolCallIds, lt.id, 1000);
           if (lt.action !== "policy.save" && lt.action !== "policy_save") {
             const ageMs = lt.createdAt ? Date.now() - Date.parse(lt.createdAt) : 0;
             if (!Number.isFinite(ageMs) || ageMs < 20000) {
@@ -15296,13 +15298,13 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (actRes) {
         const freshActs = actRes.items ?? [];
         if (!state.activitySeeded) {
-          for (const x of freshActs) state.seenActivityIds.add(x.id);
+          for (const x of freshActs) addBoundedSet(state.seenActivityIds, x.id, 1000);
           state.activitySeeded = true;
         } else {
           let newestFresh = null;
           for (const x of freshActs) {
             if (!state.seenActivityIds.has(x.id)) {
-              state.seenActivityIds.add(x.id);
+              addBoundedSet(state.seenActivityIds, x.id, 1000);
               if (!newestFresh && isCurrentSessionItem(x)) newestFresh = x;
             }
           }

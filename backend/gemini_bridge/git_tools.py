@@ -138,8 +138,10 @@ def _validate_args(args: list[str], blocked: tuple[Path, ...], *, subcommand: st
         low = arg.lower()
         if not after_double_dash and not is_message_value and "file://" in low:
             raise ValueError("file:// remotes are not allowed.")
+        norm_arg = os.path.normcase(arg.replace("/", "\\")) if os.name == "nt" else arg
         for b in blocked:
-            if str(b) in arg:
+            norm_b = os.path.normcase(str(b).replace("/", "\\")) if os.name == "nt" else str(b)
+            if norm_b in norm_arg:
                 raise PermissionError(f"Argument references a protected path: {arg}")
 
 

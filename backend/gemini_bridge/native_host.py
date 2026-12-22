@@ -6,6 +6,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import threading
 
 from . import __version__
 from .control_store import Problem, Store
@@ -21,6 +22,28 @@ from .path_reveal import RevealError, desktop_available, pick_directory, picker_
 
 MAX_REQUEST = 8192
 MAX_REPLY = 1024 * 1024 - 1
+_STORE_CACHE_LOCK = threading.Lock()
+_STORE_CACHE = {}
+
+
+def _get_store(path, instance):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    resolved = str(path.resolve())
+    cache_key = (resolved, instance)
+    file_id = (st.st_dev, st.st_ino)
+    with _STORE_CACHE_LOCK:
+        cached = _STORE_CACHE.get(cache_key)
+        if cached and cached[0] == file_id:
+            return cached[1]
+    store = Store(path, note_instance=instance)
+    with _STORE_CACHE_LOCK:
+        if len(_STORE_CACHE) > 16:
+            _STORE_CACHE.clear()
+        _STORE_CACHE[cache_key] = (file_id, store)
+    return store
 
 
 def health(directory):
@@ -200,7 +223,7 @@ def dispatch(request, directory=None):
             SingleInstanceGuard(directory).signal_existing(tab=tab)
             return {"v": 1, "ok": True, "data": {"opened": True, "tab": tab}}
         path = directory / "control.sqlite3"
-        store = Store(path, note_instance=instance) if instance and path.is_file() else None
+        store = _get_store(path, instance) if instance and path.is_file() else None
         if op == "dashboard.get":
             chat_path = request.get("chatPath")
             if "chatPath" in request and (not isinstance(chat_path, str) or not chat_path.startswith("/")):

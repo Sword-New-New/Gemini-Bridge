@@ -611,7 +611,8 @@ export class TurnProgressTracker {
       .filter(Boolean);
     if (finished.length === 0) return;
     try {
-      const existing = this.storeCache || (await this.storage.get(TURN_PROGRESS_STORAGE_KEY)) || { version: 1, chats: {} };
+      // Read latest storage before merging to avoid overwriting concurrent tabs' turns.
+      const existing = (await this.storage.get(TURN_PROGRESS_STORAGE_KEY)) || this.storeCache || { version: 1, chats: {} };
       const nextRaw = {
         version: 1,
         chats: {

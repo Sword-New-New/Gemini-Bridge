@@ -97,6 +97,8 @@ def _ensure_wal_mode(path, *, retries: int = 25) -> None:
 
 
 class Store(NoteRouting):
+    SCHEMA_VERSION = 1
+
     def __init__(self, path, *, note_instance=""):
         self.note_instance = note_instance
         self.path = path
@@ -112,6 +114,10 @@ class Store(NoteRouting):
                 time.sleep(min(0.01 * (attempt + 1), 0.1))
 
     def _init_schema(self):
+        with self.read_tx() as db:
+            ver = db.execute("PRAGMA user_version").fetchone()[0]
+            if ver == self.SCHEMA_VERSION:
+                return
         ddl = (
             "CREATE TABLE IF NOT EXISTS connections(id TEXT PRIMARY KEY,label TEXT NOT NULL)",
             "CREATE TABLE IF NOT EXISTS catalogs(instance TEXT PRIMARY KEY,data TEXT NOT NULL)",
@@ -212,6 +218,7 @@ class Store(NoteRouting):
                     db.execute(f"ALTER TABLE {tbl} ADD COLUMN cid TEXT")
                 if tbl == "last_tool_calls" and "started" not in tcols:
                     db.execute("ALTER TABLE last_tool_calls ADD COLUMN started REAL")
+            db.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -1175,11 +1182,13 @@ class Store(NoteRouting):
                         "revision": r["revision"],
                     }
                     for r in db.execute(
-                        "SELECT * FROM policies WHERE cid IN (SELECT cid FROM current_links)"
+                        "SELECT * FROM policies WHERE cid IN (SELECT cid FROM current_links WHERE instance=?)",
+                        (instance,),
                     )
                 ],
                 "pendingCount": db.execute(
-                    "SELECT count(*) FROM approvals WHERE status='pending'"
+                    "SELECT count(*) FROM approvals WHERE status='pending' AND instance=?",
+                    (instance,),
                 ).fetchone()[0],
             }
 
@@ -1220,12 +1229,15 @@ class Store(NoteRouting):
             raise Problem("invalid_cursor", t("activity.invalid_cursor", directory=directory))
         return int(cursor) if cursor else 2**63 - 1
 
-    def _progress_item(self, db, row):
-        path = None
-        if row["session_token"]:
-            chat = self.get_chat_session(db, row["cid"], row["session_token"])
-            if chat:
-                path = chat["path"]
+    def _progress_item(self, db, row, *, session_path_loaded=False):
+        if session_path_loaded:
+            path = row["session_chat_path"]
+        else:
+            path = None
+            if row["session_token"]:
+                chat = self.get_chat_session(db, row["cid"], row["session_token"])
+                if chat:
+                    path = chat["path"]
         plan = []
         if row["plan_json"]:
             try:
@@ -1320,10 +1332,13 @@ class Store(NoteRouting):
             return []
         with self.read_tx() as db:
             rows = db.execute(
-                "SELECT * FROM progress_updates WHERE instance=? ORDER BY created_at DESC LIMIT ?",
+                "SELECT p.*, s.chat_path AS session_chat_path "
+                "FROM progress_updates p "
+                "LEFT JOIN chat_sessions s ON s.cid=p.cid AND s.token=p.session_token "
+                "WHERE p.instance=? ORDER BY p.created_at DESC LIMIT ?",
                 (self.note_instance, max(1, min(int(limit), 50))),
             ).fetchall()
-            return [self._progress_item(db, r) for r in rows]
+            return [self._progress_item(db, r, session_path_loaded=True) for r in rows]
 
     def activity(self, cursor):
         bound = self.cursor_bound(cursor, directory=self.directory)

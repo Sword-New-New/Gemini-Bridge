@@ -4,6 +4,7 @@ import contextlib
 import hmac
 import json
 import logging
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ from starlette.responses import JSONResponse, PlainTextResponse
 
 from .file_cards import FILE_CARD_INSTRUCTIONS, FileCards
 from .workspace_admin import WorkspaceAdmin
-from .settings import write_json
+from .settings import read_json, write_json
 from .command_runtime import register_commands
 from .connection_diagnostics import ConnectionTrace, TraceMiddleware
 from .files import add_file_tools, make_download_handler, make_upload_handler
@@ -161,6 +162,18 @@ class _SecretUrlAuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+def _server_name(state: Path) -> str:
+    env_name = os.environ.get("GEMINI_BRIDGE_SERVER_NAME", "").strip()
+    if env_name:
+        return env_name[:80]
+    cfg = read_json(Path(state) / "local_settings.json", {})
+    if isinstance(cfg, dict):
+        cfg_name = str(cfg.get("server_name") or "").strip()
+        if cfg_name:
+            return cfg_name[:80]
+    return "Gemini Bridge Laptop"
+
+
 def build_app(
     state, port, origin, *, power=False, plugins=None, nonce, auth_mode="oauth", secret_token=None,
     approval_wait=None,
@@ -182,7 +195,7 @@ def build_app(
             extra_connections={secret_cid: f"Gemini 客户端 · {secret_cid[-8:]}"},
         )
         mcp = ProtectedMCP(
-            "Gemini Bridge Laptop",
+            _server_name(state),
             instructions=instructions,
             stateless_http=True,
             json_response=True,
@@ -195,7 +208,7 @@ def build_app(
     else:
         auth = OwnerAuth(state / "owner.sqlite3", origin, "registered project permissions")
         mcp = ProtectedMCP(
-            "Gemini Bridge Laptop",
+            _server_name(state),
             instructions=instructions,
             stateless_http=True,
             json_response=True,

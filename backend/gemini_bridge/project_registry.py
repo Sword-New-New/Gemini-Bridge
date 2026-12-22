@@ -67,7 +67,11 @@ def git_checkouts(main, guard):
     result = {}
     if not find_git():
         return result
-    for record in git(main, "worktree", "list", "--porcelain", "-z").split(b"\x00\x00"):
+    try:
+        output = git(main, "worktree", "list", "--porcelain", "-z")
+    except subprocess.CalledProcessError:
+        return result
+    for record in output.split(b"\x00\x00"):
         parts = record.split(b"\0")
         if not parts[0].startswith(b"worktree ") or any(p.startswith(b"prunable") for p in parts):
             continue

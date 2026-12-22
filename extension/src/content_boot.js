@@ -158,7 +158,7 @@
     checkUpdate: (force = false) => sendOp("update.check", { force: Boolean(force) }),
     notifyCompletion: ({ title, message }) => sendOp("notify.completion", { title, message }),
     completionNotificationsEnabled: completionNotificationsEnabled === true,
-    setCompletionNotifications: (enabled) => ext.storage.local.set({ [NOTIFY_KEY]: enabled }),
+    setCompletionNotifications: (enabled) => storageSetRaw(NOTIFY_KEY, Boolean(enabled)),
     onCompletionNotificationsChange: (listener) => storageOnChangeRaw(NOTIFY_KEY, listener),
     getDismissedUpdateVersion: () => storageGetRaw(DISMISSED_UPDATE_KEY, "").then((v) => String(v ?? "").trim()),
     setDismissedUpdateVersion: (value) => storageSetRaw(DISMISSED_UPDATE_KEY, String(value ?? "").trim()),
