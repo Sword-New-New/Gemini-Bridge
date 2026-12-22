@@ -10,6 +10,7 @@ import sys
 from . import __version__
 from .control_store import Problem, Store
 from .i18n import save_ui_lang_pref, t, ui_language_payload
+from .progress_sync import merge_peer_progress
 from .settings import (
     drive_roots_allowed, drive_roots_override, is_drive_root, read_json, set_drive_roots_allowed, state_dir,
     stored_drive_roots_allowed, state_lock, write_json,
@@ -119,7 +120,9 @@ def dashboard(directory, store, instance, service, chat_path=None):
         "capabilities": capabilities,
         "uiLanguage": ui_language_payload(directory),
         "ownerNotes": store.list_notes(10) if store else [],
-        "progressUpdates": store.list_progress(20) if store else [],
+        "progressUpdates": merge_peer_progress(
+            directory, store.list_progress(20) if store else [], limit=30, self_origin=instance
+        ),
         "chatSessions": store.list_chat_sessions(instance, chat_path=chat_path) if store else [],
         **summary,
     }

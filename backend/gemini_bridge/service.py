@@ -13,7 +13,7 @@ import uvicorn
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
 from starlette.middleware.base import BaseHTTPMiddleware
-from starlette.responses import PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse
 
 from .file_cards import FILE_CARD_INSTRUCTIONS, FileCards
 from .workspace_admin import WorkspaceAdmin
@@ -25,6 +25,7 @@ from .git_tools import add_git_tools
 from .local_runtime import reap_dead_dirs
 from .owner_auth import OwnerAuth, SCOPE, ensure_secret_url_token, secret_connection_id
 from .permission_engine import Permissions, ProtectedMCP, secret_url_subject
+from .progress_sync import authorize_feed_request, feed_response_payload
 from .plugins import PluginContext
 from .power_tools import add_power_tools
 from .project_edit import add_edit_tools
@@ -259,6 +260,16 @@ def build_app(
             "Cache-Control": "no-store", "X-Gemini-Bridge-Enforcement": "v1",
             "X-Gemini-Bridge-Catalog": origin,
         })
+
+    @mcp.custom_route("/progress-feed", methods=["GET"])
+    async def progress_feed(request):
+        verdict = authorize_feed_request(request.headers, state)
+        if verdict == "disabled":
+            return PlainTextResponse("Not found.", status_code=404, headers={"Cache-Control": "no-store"})
+        if verdict != "ok":
+            return PlainTextResponse("Unauthorized.", status_code=401, headers={"Cache-Control": "no-store"})
+        payload = await asyncio.to_thread(feed_response_payload, permissions.store, state, origin)
+        return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
     app = mcp.streamable_http_app()
     if auth_mode == "secret-url" and active_secret and secret_cid:

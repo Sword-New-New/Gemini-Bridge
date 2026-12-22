@@ -6250,6 +6250,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         margin-right: 4px; vertical-align: middle;
       }
       .gb-dock-tab-label { overflow: hidden; text-overflow: ellipsis; }
+      .gb-dock-tab-peer {
+        font-size: 10px; opacity: .8; flex-shrink: 0;
+        padding: 0 4px; border-radius: 999px; background: var(--bg);
+        border: 1px solid var(--border); line-height: 1.35;
+      }
       .gb-dock-tab-count { font-size: 10px; opacity: .75; flex-shrink: 0; }
       .gb-dock-tab-close {
         border: 0; background: transparent; color: var(--ink-muted);
@@ -8522,6 +8527,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     );
     const computeMeta = (group) => {
       const latest = group.latest;
+      const peerLabel = latest.peerLabel ? String(latest.peerLabel).trim() : "";
+      const peerSource = latest.peerSource ? String(latest.peerSource) : "";
       const planItems = Array.isArray(latest.plan) ? latest.plan.filter((it) => it && it.item) : [];
       const latestPlanSet = planSetOf(latest);
       const doneCount = planItems.filter((it) => it.status === "done").length;
@@ -8556,6 +8563,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         stale,
         active,
         updatedAtMs,
+        peerLabel,
+        peerSource,
         stageTone,
         label,
       };
@@ -8563,16 +8572,18 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     for (const u of updates) {
       if (!u) continue;
+      const peerSource = u.peerSource ? String(u.peerSource) : "";
+      const keyPrefix = peerSource ? `r:${peerSource}:` : "";
       const cid = u.cid ? String(u.cid) : "";
       const sessionPath = u.sessionPath ? String(u.sessionPath) : "";
       const projectId = u.projectId ? String(u.projectId) : "";
       const pSet = planSetOf(u);
 
       if (sessionPath) {
-        const sKey = `s:${cid}:${sessionPath}`;
+        const sKey = `${keyPrefix}s:${cid}:${sessionPath}`;
         let grp = sessionGroups.get(sKey);
         if (!grp) {
-          grp = { key: sKey, cid, sessionPath, projectId, latest: u, updates: [u], planSet: pSet };
+          grp = { key: sKey, peerSource, cid, sessionPath, projectId, latest: u, updates: [u], planSet: pSet };
           sessionGroups.set(sKey, grp);
           groups.push(grp);
         } else {
@@ -8581,10 +8592,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         continue;
       }
 
-      // Without sessionPath, group concurrent runs by (cid, projectId) and plan overlap.
+      // Without sessionPath, group concurrent runs by (peerSource, cid, projectId) and plan overlap.
       let matched = null;
       for (const grp of groups) {
         if (grp.sessionPath) continue;
+        if (grp.peerSource !== peerSource) continue;
         if (grp.cid !== cid || grp.projectId !== projectId) continue;
         if (pSet.size > 0 && grp.planSet.size > 0) {
           if (dockPlanOverlap(pSet, grp.planSet) >= 0.5) {
@@ -8600,8 +8612,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         matched.updates.push(u);
       } else {
         const firstItem = pSet.values().next().value || u.id || String(groups.length);
-        const key = `p:${cid}:${projectId}:${String(firstItem).slice(0, 48)}`;
-        groups.push({ key, cid, sessionPath: "", projectId, latest: u, updates: [u], planSet: pSet });
+        const key = `${keyPrefix}p:${cid}:${projectId}:${String(firstItem).slice(0, 48)}`;
+        groups.push({ key, peerSource, cid, sessionPath: "", projectId, latest: u, updates: [u], planSet: pSet });
       }
     }
 
@@ -8856,6 +8868,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
 
     const tags = [];
+    if (currentTask.peerLabel) {
+      tags.push(el("span", { class: "gb-chip", "data-tone": "neutral", text: currentTask.peerLabel }));
+    }
     if (stageLabel && stageLabel !== stageKey) {
       tags.push(el("span", { class: "gb-chip", "data-tone": stageTone, text: stageLabel }));
     } else {
@@ -8948,8 +8963,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         });
         const tabChildren = [
           el("span", { class: "gb-dock-dot", "data-tone": task.stageTone }),
-          el("span", { class: "gb-dock-tab-label", text: task.label }),
         ];
+        if (task.peerLabel) {
+          tabChildren.push(el("span", { class: "gb-dock-tab-peer", text: task.peerLabel }));
+        }
+        tabChildren.push(el("span", { class: "gb-dock-tab-label", text: task.label }));
         if (task.planItems.length > 0) {
           tabChildren.push(el("span", {
             class: "gb-dock-tab-count",
@@ -10916,6 +10934,9 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const planItems = Array.isArray(latest.plan) ? latest.plan : [];
       const doneCount = planItems.filter((it) => it && it.status === "done").length;
       const tags = [el("span", { class: "gb-chip", "data-tone": "neutral", text: tr("overlay.progressTitle") })];
+      if (latest.peerLabel) {
+        tags.push(el("span", { class: "gb-chip", "data-tone": "cobalt", text: String(latest.peerLabel) }));
+      }
       if (stageLabel && stageLabel !== stageKey) {
         tags.push(el("span", { class: "gb-chip", "data-tone": stageTone, text: stageLabel }));
       }
@@ -15371,7 +15392,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           apps: state.approvals.map((a) => [a.id, a.status, a.source]),
           notes: (state.dashboard?.ownerNotes ?? []).map((n) => [n.id, n.status, n.from]),
           desktopChatPath: state.dashboard?.desktopChatPath ?? null,
-          progress: (state.dashboard?.progressUpdates ?? []).slice(0, 20).map((p) => [p.id, p.stage, p.needAttention]),
+          progress: (state.dashboard?.progressUpdates ?? []).slice(0, 30).map((p) => [p.id, p.stage, p.needAttention, p.peerLabel || ""]),
           acts: state.activities.slice(0, 8).map((a) => `${a.id}:${a.status}`),
         });
         if (!silent || nextSig !== lastSilentSig) {
@@ -15730,7 +15751,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       if (!document.hidden && !state.loading && !state.decidingIds.size && state.policySaveState !== "saving") {
         refreshAll(false, true);
       }
-    }, 1200);
+    }, toolbarOnly ? 850 : 1200);
     if (toolbarOnly) {
       chatWatchTimer = setInterval(() => {
         if (
