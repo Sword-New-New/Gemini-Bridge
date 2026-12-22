@@ -179,3 +179,11 @@ class ProjectSearchTests(unittest.TestCase):
                 self.projects, None, None, "text", "target_hit",
                 ".git/config", "*", False, False, 0, 40,
             )
+
+    def test_non_regex_search_timeout_and_scoped_walk(self):
+        with patch.object(project_tree, "SEARCH_TIMEOUT", -1.0):
+            with self.assertRaisesRegex(ValueError, "Search timed out"):
+                search(self.projects, None, None, "text", "windows", "资料", "*.txt", False, False, 0, 40)
+
+        with patch.dict("os.environ", {"GEMINI_GIT_BIN": str(self.project / "missing-git")}):
+            self.assertEqual(self.hits("name", "*", under="资料"), [{"path": "资料/你好.txt"}])

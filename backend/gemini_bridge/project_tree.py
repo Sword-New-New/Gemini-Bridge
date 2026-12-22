@@ -56,12 +56,48 @@ def regular_at(checkout, path):
         os.close(parent)
 
 
-def filesystem_files(projects, checkout, folder, include_ignored):
-    # Walk from the checkout so a scoped search inherits parent .gitignore files.
-    # Keep only the branch leading to the requested folder before reaching it.
-    start = folder if include_ignored else checkout
-    rules_by_directory = {start: ()}
-    for base, dirs, names in os.walk(start, followlinks=False):
+def _load_gitignore_rules(checkout, directory):
+    ignore_file = directory / ".gitignore"
+    try:
+        if stat.S_ISREG(ignore_file.lstat().st_mode):
+            with regular_at(checkout, ignore_file) as (stream, _):
+                first = stream.readline().removeprefix(codecs.BOM_UTF8)
+                lines = (os.fsdecode(line) for line in chain((first,), stream))
+                return GitIgnoreSpec.from_lines(lines)
+    except (FileNotFoundError, PermissionError, OSError):
+        pass
+    return None
+
+
+def filesystem_files(projects, checkout, folder, include_ignored, check_deadline=None):
+    # Preload .gitignore only along the ancestor chain leading to `folder`
+    # instead of walking unrelated sibling directories from the checkout root.
+    initial_rules = ()
+    if not include_ignored and folder != checkout:
+        ancestors = []
+        current = folder.parent
+        while current.is_relative_to(checkout):
+            ancestors.append(current)
+            if current == checkout:
+                break
+            current = current.parent
+        rules = []
+        for anc in reversed(ancestors):
+            if check_deadline is not None:
+                check_deadline()
+            try:
+                checked_path(projects, checkout, anc)
+            except (PermissionError, FileNotFoundError):
+                break
+            spec = _load_gitignore_rules(checkout, anc)
+            if spec is not None:
+                rules.append((anc, spec))
+        initial_rules = tuple(rules)
+
+    rules_by_directory = {folder: initial_rules}
+    for base, dirs, names in os.walk(folder, followlinks=False):
+        if check_deadline is not None:
+            check_deadline()
         base = Path(base)
         rules = rules_by_directory.pop(base)
         try:
@@ -69,17 +105,10 @@ def filesystem_files(projects, checkout, folder, include_ignored):
         except (PermissionError, FileNotFoundError):
             dirs.clear()
             continue
-        ignore_file = base / ".gitignore"
         if not include_ignored and ".gitignore" in names:
-            try:
-                if stat.S_ISREG(ignore_file.lstat().st_mode):
-                    with regular_at(checkout, ignore_file) as (stream, _):
-                        first = stream.readline().removeprefix(codecs.BOM_UTF8)
-                        lines = (os.fsdecode(line) for line in chain((first,), stream))
-                        spec = GitIgnoreSpec.from_lines(lines)
-                    rules += ((base, spec),)
-            except FileNotFoundError:
-                pass
+            spec = _load_gitignore_rules(checkout, base)
+            if spec is not None:
+                rules += ((base, spec),)
 
         def ignored(path, directory=False):
             for origin, spec in reversed(rules):
@@ -92,7 +121,7 @@ def filesystem_files(projects, checkout, folder, include_ignored):
         kept = []
         for name in sorted(dirs):
             path = base / name
-            if name.casefold() == ".git" or excluded(path) or not (path.is_relative_to(folder) or folder.is_relative_to(path)):
+            if name.casefold() == ".git" or excluded(path):
                 continue
             try:
                 info = path.lstat()
@@ -104,13 +133,12 @@ def filesystem_files(projects, checkout, folder, include_ignored):
                 kept.append(name)
                 rules_by_directory[path] = rules
         dirs[:] = kept
-        if base.is_relative_to(folder):
-            for name in sorted(names):
-                if name.casefold() != ".git" and not ignored(base / name):
-                    yield base / name
+        for name in sorted(names):
+            if name.casefold() != ".git" and not ignored(base / name):
+                yield base / name
 
 
-def files_under(projects, checkout, folder, ignored=False):
+def files_under(projects, checkout, folder, ignored=False, check_deadline=None):
     if folder.is_file():
         if ".git" not in (part.casefold() for part in folder.relative_to(checkout).parts):
             yield folder
@@ -131,9 +159,10 @@ def files_under(projects, checkout, folder, ignored=False):
             for name in sorted(set(os.fsdecode(v) for v in entries.split(b"\0") if v)):
                 yield checkout / name
             return
-    yield from filesystem_files(projects, checkout, folder, ignored)
+    yield from filesystem_files(projects, checkout, folder, ignored, check_deadline=check_deadline)
 
 
+SEARCH_TIMEOUT = 20.0
 REGEX_SEARCH_TIMEOUT = 5.0
 MAX_REGEX_LINE_CHARS = 32_768
 
@@ -270,16 +299,18 @@ def search(projects, project, worktree, mode, query, under, glob, case_sensitive
     needle = query if case_sensitive else query.casefold()
     filt = glob if case_sensitive else glob.casefold()
     pattern = _compile_search_pattern(query, regex=regex, case_sensitive=case_sensitive)
-    deadline = time.monotonic() + REGEX_SEARCH_TIMEOUT if regex else None
+    deadline = time.monotonic() + (REGEX_SEARCH_TIMEOUT if regex else SEARCH_TIMEOUT)
     skipped = 0
 
     def check_deadline():
-        if deadline is not None and time.monotonic() > deadline:
-            raise ValueError("Regex search timed out; narrow the pattern, under path, or glob.")
+        if time.monotonic() > deadline:
+            if regex:
+                raise ValueError("Regex search timed out; narrow the pattern, under path, or glob.")
+            raise ValueError("Search timed out; narrow the under path or glob.")
 
     def hits():
         nonlocal skipped
-        for raw in files_under(projects, checkout, folder, include_ignored):
+        for raw in files_under(projects, checkout, folder, include_ignored, check_deadline=check_deadline):
             check_deadline()
             if excluded(raw):
                 continue
