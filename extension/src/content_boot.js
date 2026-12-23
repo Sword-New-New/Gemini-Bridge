@@ -44,6 +44,7 @@
   const SKIP_KEY = "gemini_bridge_skip_web_consent_v2";
   const NOTIFY_KEY = "gemini_bridge_completion_notifications_v1";
   const REPLACE_NATIVE_STEPS_KEY = "gemini_bridge_replace_native_steps_v1";
+  const REPLACE_ALL_NATIVE_THOUGHTS_KEY = "gemini_bridge_replace_all_native_thoughts_v1";
   const CONNECTION_ID_KEY = "gemini_bridge_preferred_connection_id";
   const CONNECTOR_NAME_KEY = "gemini_bridge_connector_name";
   const DISMISSED_UPDATE_KEY = "gemini_bridge_dismissed_update_v1";
@@ -97,10 +98,16 @@
     };
   }
 
-  const [preferredConnectionId, completionNotificationsEnabled, replaceNativeStepsRaw] = await Promise.all([
+  const [
+    preferredConnectionId,
+    completionNotificationsEnabled,
+    replaceNativeStepsRaw,
+    replaceAllNativeThoughtsRaw,
+  ] = await Promise.all([
     storageGetRaw(CONNECTION_ID_KEY, ""),
     storageGetRaw(NOTIFY_KEY, false),
     storageGetRaw(REPLACE_NATIVE_STEPS_KEY, true),
+    storageGetRaw(REPLACE_ALL_NATIVE_THOUGHTS_KEY, true),
   ]);
   const transport = {
     mode: "extension",
@@ -177,6 +184,10 @@
     getReplaceNativeSteps: () => storageGetRaw(REPLACE_NATIVE_STEPS_KEY, true).then((v) => v !== false),
     setReplaceNativeSteps: (value) => storageSetRaw(REPLACE_NATIVE_STEPS_KEY, Boolean(value)),
     onReplaceNativeStepsChange: (listener) => storageOnChangeRaw(REPLACE_NATIVE_STEPS_KEY, (v) => listener(v !== false)),
+    replaceAllNativeThoughts: replaceAllNativeThoughtsRaw !== false,
+    getReplaceAllNativeThoughts: () => storageGetRaw(REPLACE_ALL_NATIVE_THOUGHTS_KEY, true).then((v) => v !== false),
+    setReplaceAllNativeThoughts: (value) => storageSetRaw(REPLACE_ALL_NATIVE_THOUGHTS_KEY, Boolean(value)),
+    onReplaceAllNativeThoughtsChange: (listener) => storageOnChangeRaw(REPLACE_ALL_NATIVE_THOUGHTS_KEY, (v) => listener(v !== false)),
     preferredConnectionId,
     setPreferredConnectionId: (id) => storageSetRaw(CONNECTION_ID_KEY, id),
     getConnectorName: () => storageGetRaw(CONNECTOR_NAME_KEY, "").then((v) => String(v ?? "").trim()),

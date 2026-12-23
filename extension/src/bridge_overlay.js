@@ -5786,6 +5786,11 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     completionNotificationsEnabled: transport.completionNotificationsEnabled === true,
     // 有自定义进度条时按需隐藏 Gemini 原生思考/步骤区（默认开启，纯聊天自动保留原生）
     replaceNativeSteps: transport.replaceNativeSteps !== false,
+    // 所有对话（含未调 Gemini Bridge 的普通对话）都用内联进度卡片接管原生思考链
+    replaceAllNativeThoughts:
+      transport.mode === "extension"
+        ? transport.replaceAllNativeThoughts !== false
+        : transport.replaceAllNativeThoughts === true,
     // 整盘访问（盘符根项目）放行开关状态：开启需二次确认，切换请求进行中时置 saving
     driveRootsConfirm: false,
     driveRootsSaving: false,
@@ -5889,6 +5894,37 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       const enabled = nextVal !== false;
       if (enabled === state.replaceNativeSteps) return;
       state.replaceNativeSteps = enabled;
+      renderTop();
+      syncInlineProgressCard(true);
+    });
+  }
+
+  let unsubReplaceAllNativeThoughts = null;
+  if (typeof transport.getReplaceAllNativeThoughts === "function") {
+    Promise.resolve(transport.getReplaceAllNativeThoughts())
+      .then((enabled) => {
+        if (destroyed) return;
+        const nextVal = enabled !== false;
+        if (nextVal !== state.replaceAllNativeThoughts) {
+          state.replaceAllNativeThoughts = nextVal;
+          renderTop();
+          syncInlineProgressCard(true);
+        }
+      })
+      .catch(() => {});
+  } else if (transport.mode !== "extension" && typeof transport.replaceAllNativeThoughts !== "boolean") {
+    try {
+      const saved = localStorage.getItem("gemini_bridge_replace_all_native_thoughts_v1");
+      if (saved === "0") state.replaceAllNativeThoughts = false;
+      else if (saved === "1") state.replaceAllNativeThoughts = true;
+    } catch {}
+  }
+  if (typeof transport.onReplaceAllNativeThoughtsChange === "function") {
+    unsubReplaceAllNativeThoughts = transport.onReplaceAllNativeThoughtsChange((nextVal) => {
+      if (destroyed) return;
+      const enabled = nextVal !== false;
+      if (enabled === state.replaceAllNativeThoughts) return;
+      state.replaceAllNativeThoughts = enabled;
       renderTop();
       syncInlineProgressCard(true);
     });
@@ -6706,6 +6742,22 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     } else if (transport.mode !== "extension") {
       try {
         localStorage.setItem("gemini_bridge_replace_native_steps_v1", state.replaceNativeSteps ? "1" : "0");
+      } catch {}
+    }
+    syncInlineProgressCard(true);
+    renderTop();
+  }
+
+  function setReplaceAllNativeThoughts(enabled) {
+    state.replaceAllNativeThoughts = Boolean(enabled);
+    if (typeof transport.setReplaceAllNativeThoughts === "function") {
+      Promise.resolve(transport.setReplaceAllNativeThoughts(state.replaceAllNativeThoughts)).catch(() => {});
+    } else if (transport.mode !== "extension") {
+      try {
+        localStorage.setItem(
+          "gemini_bridge_replace_all_native_thoughts_v1",
+          state.replaceAllNativeThoughts ? "1" : "0"
+        );
       } catch {}
     }
     syncInlineProgressCard(true);
@@ -11969,6 +12021,28 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
               ]),
             ]);
             adv.append(replaceNativeBox);
+
+            const replaceAllThoughtsToggle = el("button", {
+              type: "button",
+              class: "gb-toggle-pill",
+              role: "switch",
+              "data-action": "toggle-replace-all-native-thoughts",
+              "aria-checked": String(state.replaceAllNativeThoughts),
+              "aria-label": tr("overlay.replaceAllNativeThoughtsTitle"),
+            });
+            replaceAllThoughtsToggle.addEventListener("click", () => {
+              setReplaceAllNativeThoughts(!state.replaceAllNativeThoughts);
+            });
+            const replaceAllThoughtsBox = el("div", { class: "gb-box", "data-section": "replace-all-native-thoughts" }, [
+              el("div", { class: "gb-switch-row", "data-on": String(state.replaceAllNativeThoughts) }, [
+                el("div", { class: "gb-switch-info" }, [
+                  el("div", { class: "gb-switch-title", text: tr("overlay.replaceAllNativeThoughtsTitle") }),
+                  el("div", { class: "gb-switch-detail", text: tr("overlay.replaceAllNativeThoughtsHint") }),
+                ]),
+                replaceAllThoughtsToggle,
+              ]),
+            ]);
+            adv.append(replaceAllThoughtsBox);
           }
 
           if (!project.driveRootDisabled && typeof transport.setDriveRoots === "function" &&
@@ -13999,11 +14073,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
   function formatInlineProgressOriginLabel(turn, now = Date.now()) {
     const isLive = turn.status === "live";
-    const elapsedMs = isLive ? Math.max(0, now - turn.startedAt) : turn.elapsedMs;
-    const elapsedText = formatElapsedDuration(elapsedMs, tr);
-    return elapsedText
-      ? `${tr("overlay.progressMidTurnBadge")} · ${elapsedText}`
-      : tr("overlay.progressMidTurnBadge");
+    const badge = turn.badgeLabel || tr("overlay.progressMidTurnBadge");
+    const elapsedMs = isLive
+      ? (turn.startedAt > 0 ? Math.max(0, now - turn.startedAt) : 0)
+      : Math.max(0, Number(turn.elapsedMs) || 0);
+    const elapsedText = elapsedMs > 0 ? formatElapsedDuration(elapsedMs, tr) : "";
+    return elapsedText ? `${badge} · ${elapsedText}` : badge;
   }
 
   function createNativeSwapIcon() {
@@ -14282,7 +14357,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
 
     const nativeNodes = findSafeNativeStepNodes(targetResp, card);
     viewState.nativeNodes = nativeNodes;
-    const hasNativeToggle = state.replaceNativeSteps && nativeNodes.length > 0;
+    const shouldReplaceNative = Boolean(turn.isNativeThought || state.replaceNativeSteps);
+    const hasNativeToggle = shouldReplaceNative && nativeNodes.length > 0;
     const shouldHideNative = hasNativeToggle && !viewState.showNativeSteps;
     setNativeNodesHidden(nativeNodes, shouldHideNative);
 
@@ -14302,9 +14378,10 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       turn.stage,
       turn.step ?? "",
       Boolean(turn.needAttention),
+      Boolean(turn.isNativeThought),
       latestPlan.map((i) => [i?.item, i?.status]),
       isLive ? "live" : originText,
-      tr("overlay.progressMidTurnBadge"),
+      turn.badgeLabel || tr("overlay.progressMidTurnBadge"),
       hasNativeToggle,
       tickerActive,
     ]);
@@ -14341,6 +14418,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     card.setAttribute("data-turn-key", domTurnKey);
     card.setAttribute("data-progress-id", String(turn.latestProgressId ?? ""));
+    card.setAttribute("data-source", turn.isNativeThought ? "native-thought" : "bridge");
     card.setAttribute("data-stage", String(turn.stage ?? "explore"));
     card.setAttribute("data-attention", turn.needAttention ? "true" : "false");
     card.setAttribute("data-all-done", allDone ? "true" : "false");
@@ -14428,7 +14506,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         viewState.showNativeSteps = !viewState.showNativeSteps;
         const latestNative = findSafeNativeStepNodes(targetResp, card);
         viewState.nativeNodes = latestNative;
-        setNativeNodesHidden(latestNative, state.replaceNativeSteps && !viewState.showNativeSteps);
+        setNativeNodesHidden(latestNative, (turn.isNativeThought || state.replaceNativeSteps) && !viewState.showNativeSteps);
         const nextLabel = viewState.showNativeSteps
           ? tr("overlay.progressHideNative")
           : tr("overlay.progressShowNative");
@@ -14607,6 +14685,149 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return Boolean(last && !isResponseVisuallySettled(last));
   }
 
+  const nativeThoughtTurnMeta = new WeakMap();
+
+  function cleanNativeThoughtText(raw) {
+    return String(raw ?? "")
+      .replace(/\u200b/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function parseNativeThoughtSteps(nativeNodes) {
+    const headings = [];
+    const seenHeadings = new Set();
+    const paragraphs = [];
+    const seenParagraphs = new Set();
+
+    const pushUnique = (list, seen, text, maxLen = 140) => {
+      const cleaned = cleanNativeThoughtText(text).replace(/^[*•\-–—\d.)\s]+/, "").trim();
+      if (cleaned.length < 2) return;
+      const clipped = cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+      if (seen.has(clipped)) return;
+      seen.add(clipped);
+      list.push(clipped);
+    };
+
+    for (const node of nativeNodes) {
+      if (!node || typeof node.querySelectorAll !== "function") continue;
+      const hEls = node.querySelectorAll("strong, b, h1, h2, h3, h4, .thought-title, .thinking-header, summary");
+      for (const h of hEls) {
+        if (h.closest?.("message-content, .markdown-main-panel")) continue;
+        pushUnique(headings, seenHeadings, h.textContent, 90);
+      }
+      const pEls = node.querySelectorAll("p, li");
+      for (const p of pEls) {
+        if (p.closest?.("message-content, .markdown-main-panel")) continue;
+        pushUnique(paragraphs, seenParagraphs, p.textContent, 240);
+      }
+      if (headings.length === 0 && paragraphs.length === 0) {
+        const rawText = cleanNativeThoughtText(node.textContent);
+        if (rawText) {
+          for (const line of rawText.split(/\n+/).slice(0, 12)) {
+            pushUnique(paragraphs, seenParagraphs, line, 240);
+          }
+        }
+      }
+    }
+
+    const steps = (headings.length > 0 ? headings : paragraphs).slice(0, 24);
+    const timelineItems = (paragraphs.length > 0 ? paragraphs : steps).slice(0, 24);
+    return { steps, timelineItems };
+  }
+
+  function buildNativeThoughtTurns(responses, bridgeRespSet, generatingNow, curPath, now) {
+    const out = [];
+    const list = responses || [];
+    const lastIdx = list.length - 1;
+    const badgeLabel = tr("overlay.progressNativeBadge");
+
+    for (let i = 0; i < list.length; i++) {
+      const respEl = list[i];
+      if (!respEl || bridgeRespSet.has(respEl)) continue;
+
+      const existingCard = respEl.querySelector?.('[data-gb-inline-progress="1"]') || null;
+      const nativeNodes = findSafeNativeStepNodes(respEl, existingCard);
+      if (nativeNodes.length === 0) continue;
+
+      const { steps, timelineItems } = parseNativeThoughtSteps(nativeNodes);
+      if (steps.length === 0 && timelineItems.length === 0) continue;
+
+      const isLast = i === lastIdx;
+      const respBusy = Boolean(
+        respEl.getAttribute?.("aria-busy") === "true" ||
+          respEl.getAttribute?.("data-turn-status") === "streaming"
+      );
+      const settled = isResponseVisuallySettled(respEl);
+      const sig = `${steps.join("\n")}||${timelineItems.join("\n")}`;
+
+      let meta = nativeThoughtTurnMeta.get(respEl);
+      if (!meta) {
+        const activeNow = Boolean(isLast && (generatingNow || respBusy || !settled));
+        meta = {
+          key: `native-thought:${curPath || "chat"}:${i}`,
+          startedAt: activeNow ? now : 0,
+          elapsedMs: 0,
+          lastSig: sig,
+          lastChangeAt: now,
+          wasLive: activeNow,
+        };
+        nativeThoughtTurnMeta.set(respEl, meta);
+      } else if (meta.lastSig !== sig) {
+        meta.lastSig = sig;
+        meta.lastChangeAt = now;
+        if (!meta.startedAt && isLast && (generatingNow || respBusy || !settled)) {
+          meta.startedAt = now;
+        }
+      }
+
+      const mainTextEl = respEl.querySelector?.("message-content, .markdown-main-panel");
+      const hasMainText = Boolean(mainTextEl && cleanNativeThoughtText(mainTextEl.textContent).length > 0);
+      const thoughtIdleWhileAnswering = hasMainText && now - meta.lastChangeAt > 1200;
+      const isLive = Boolean(
+        isLast &&
+          (generatingNow || respBusy) &&
+          !settled &&
+          !thoughtIdleWhileAnswering
+      );
+
+      if (!isLive && meta.wasLive && meta.startedAt > 0 && meta.elapsedMs <= 0) {
+        meta.elapsedMs = Math.max(1000, now - meta.startedAt);
+      }
+      meta.wasLive = isLive;
+
+      const plan = steps.map((itemText, idx) => ({
+        item: itemText,
+        status: isLive && idx === steps.length - 1 ? "in_progress" : "done",
+      }));
+
+      const timeline = timelineItems.map((summary, idx) => ({
+        type: "message",
+        id: `nt-${i}-${idx}-${summary.slice(0, 12)}`,
+        summary,
+      }));
+
+      out.push({
+        domTurnKey: meta.key,
+        respEl,
+        turn: {
+          status: isLive ? "live" : "done",
+          stage: isLive ? "plan" : "verify",
+          step: steps[steps.length - 1] || "",
+          needAttention: false,
+          isNativeThought: true,
+          badgeLabel,
+          startedAt: meta.startedAt,
+          elapsedMs: meta.elapsedMs,
+          latestProgressId: `native-${i}-${steps.length}`,
+          plan,
+          timeline,
+        },
+      });
+    }
+    return out;
+  }
+
   function syncInlineProgressCard(force = false) {
     if (destroyed || toolbarOnly || transport.reviewOnly) return;
     const progressAll = Array.isArray(state.dashboard?.progressUpdates) ? state.dashboard.progressUpdates : [];
@@ -14652,14 +14873,20 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       },
     });
 
-    if (matched.length === 0) {
+    const bridgeRespSet = new Set(matched.map((m) => m.respEl).filter(Boolean));
+    const nativeMatched = state.replaceAllNativeThoughts
+      ? buildNativeThoughtTurns(responses, bridgeRespSet, generatingNow, curPath, Date.now())
+      : [];
+    const allMatched = nativeMatched.length > 0 ? [...matched, ...nativeMatched] : matched;
+
+    if (allMatched.length === 0) {
       clearInlineProgressCards();
       return;
     }
 
     const activeCards = new Set();
     const ownedHiddenNativeNodes = new Set();
-    for (const { domTurnKey, turn, respEl } of matched) {
+    for (const { domTurnKey, turn, respEl } of allMatched) {
       const rendered = renderTurnProgressCard(domTurnKey, turn, respEl, force);
       if (rendered?.card) activeCards.add(rendered.card);
       for (const n of rendered?.hiddenNativeNodes ?? []) ownedHiddenNativeNodes.add(n);
@@ -15809,6 +16036,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     unsubLangChange?.();
     unsubSkipStorage?.();
     unsubReplaceNativeSteps?.();
+    unsubReplaceAllNativeThoughts?.();
     unsubCompletionStorage?.();
     unsubConnectorStorage?.();
     bottomRoot.removeEventListener("mouseenter", onIslandMouseEnter);
