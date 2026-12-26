@@ -8,6 +8,7 @@ export const TURN_PROGRESS_MAX_TEXT_LEN = 420;
 export const TURN_PROGRESS_MAX_DETAIL_LEN = 320;
 export const TURN_PROGRESS_WINDOW_PAD_MS = 2000;
 export const TURN_PROGRESS_STALE_LIVE_MS = 15 * 60 * 1000;
+export const TURN_PROGRESS_NOTE_TTL_MS = 30 * 60 * 1000;
 export const TURN_PROGRESS_FINISH_DEBOUNCE_MS = 800;
 
 export const IGNORED_TOOL_ACTIONS = new Set([
@@ -798,10 +799,23 @@ export class TurnProgressTracker {
         if (!n || !n.id || !n.text) return false;
         if (n.scope === "session" && !this._matchesSession(n.sessionPath, curPath)) return false;
         const id = String(n.id);
+        const alreadyInTurn = noteById.has(id);
         if (this.claimedNoteIds.has(id) && !turn.claimedNoteIds.includes(id)) return false;
         const ts = n.createdAt ? Date.parse(n.createdAt) : NaN;
         if (!Number.isFinite(ts)) return false;
-        if (n.status === "cancelled" && !noteById.has(id)) return false;
+        if (!alreadyInTurn && (n.status === "cancelled" || n.status === "expired" || n.status === "unassigned")) {
+          return false;
+        }
+        // 全局广播防串台：不认领已超后端 30 分钟 TTL 或送达时间早于当前轮次的历史广播
+        if (!alreadyInTurn && n.scope === "global") {
+          if (now - ts > TURN_PROGRESS_NOTE_TTL_MS) return false;
+          if (n.status === "delivered" && n.deliveredAt) {
+            const deliveredTs = Date.parse(n.deliveredAt);
+            if (Number.isFinite(deliveredTs) && (deliveredTs < winStart || deliveredTs > winEnd)) {
+              return false;
+            }
+          }
+        }
         return ts >= winStart && ts <= winEnd;
       })
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
@@ -985,33 +999,66 @@ export class TurnProgressTracker {
         }
         this.pendingTurnStart = null;
 
-        if (alreadyFrozen) {
-          // 同一响应继续流式更新时恢复为 live
+        // Only resume a frozen turn when it matches the same query and its idle gap since endedAt
+        // stays within TURN_PROGRESS_STALE_LIVE_MS (so a genuine 30-min turn that pauses for 2 min keeps
+        // its rendered timeline/plan, while an overnight/stale frozen slot or a new query resets cleanly).
+        const sameQuery =
+          !alreadyFrozen?.queryHash ||
+          !latestId.queryHash ||
+          alreadyFrozen.queryHash === latestId.queryHash;
+        const canResumeFrozen =
+          Boolean(alreadyFrozen) &&
+          sameQuery &&
+          (alreadyFrozen.endedAt === null || now - alreadyFrozen.endedAt <= TURN_PROGRESS_STALE_LIVE_MS);
+
+        if (canResumeFrozen) {
+          // 同一响应短时间内继续流式更新时恢复为 live
           alreadyFrozen.status = "live";
           alreadyFrozen.endedAt = null;
           this.activeTurn = alreadyFrozen;
         } else {
-          const newTurn = {
-            turnKey: latestId.turnKey,
-            turnIndex: latestId.turnIndex,
-            queryHash: latestId.queryHash,
-            status: "live",
-            startedAt: startTs,
-            startedFromSend: fromSend,
-            endedAt: null,
-            elapsedMs: 0,
-            latestProgressId: "",
-            stage: "explore",
-            step: "",
-            needAttention: false,
-            plan: [],
-            timeline: [],
-            claimedProgressIds: [],
-            claimedToolIds: [],
-            claimedNoteIds: [],
-          };
-          this.turns.push(newTurn);
-          this.activeTurn = newTurn;
+          if (alreadyFrozen) {
+            // 超过 15 分钟的旧冻结轮次（或同槽位新 query）不再沿用旧 startedAt 与旧状态，避免跨夜出现「用时 770 分」、旧阶段/红点残留与历史广播串台
+            alreadyFrozen.turnIndex = latestId.turnIndex;
+            alreadyFrozen.queryHash = latestId.queryHash;
+            alreadyFrozen.startedAt = startTs;
+            alreadyFrozen.startedFromSend = fromSend;
+            alreadyFrozen.status = "live";
+            alreadyFrozen.endedAt = null;
+            alreadyFrozen.elapsedMs = 0;
+            alreadyFrozen.latestProgressId = "";
+            alreadyFrozen.stage = "explore";
+            alreadyFrozen.step = "";
+            alreadyFrozen.needAttention = false;
+            alreadyFrozen.timeline = [];
+            alreadyFrozen.plan = [];
+            alreadyFrozen.claimedProgressIds = [];
+            alreadyFrozen.claimedToolIds = [];
+            alreadyFrozen.claimedNoteIds = [];
+            this.activeTurn = alreadyFrozen;
+          } else {
+            const newTurn = {
+              turnKey: latestId.turnKey,
+              turnIndex: latestId.turnIndex,
+              queryHash: latestId.queryHash,
+              status: "live",
+              startedAt: startTs,
+              startedFromSend: fromSend,
+              endedAt: null,
+              elapsedMs: 0,
+              latestProgressId: "",
+              stage: "explore",
+              step: "",
+              needAttention: false,
+              plan: [],
+              timeline: [],
+              claimedProgressIds: [],
+              claimedToolIds: [],
+              claimedNoteIds: [],
+            };
+            this.turns.push(newTurn);
+            this.activeTurn = newTurn;
+          }
         }
       }
     }

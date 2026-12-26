@@ -6920,6 +6920,162 @@ function makeDoc(...cards) {
   overlay.destroy();
 }
 
+// PR #50 regression tests: long-running turn resume, stale frozen turn metadata reset, and global note TTL/window filtering
+{
+  const { TurnProgressTracker, TURN_PROGRESS_STALE_LIVE_MS, TURN_PROGRESS_NOTE_TTL_MS } = await import(
+    "./src/turn_progress.js"
+  );
+  const makeResp = (id) => ({
+    getAttribute: (k) => (k === "data-model-response-turn-id" ? id : null),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const makeQuery = (text) => ({
+    textContent: text,
+    innerText: text,
+    getAttribute: () => null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+
+  // 1) Long-running turn (>15 min total elapsed) paused briefly (2 min) resumes with full history intact
+  const trackerLong = new TurnProgressTracker();
+  const baseNow = Date.parse("2026-12-25T08:00:00Z");
+  const resp1 = makeResp("resp_long_1");
+  const q1 = makeQuery("run long build");
+  trackerLong.sync({
+    curPath: "/app/pr50-long",
+    responses: [resp1],
+    userTurns: [q1],
+    generating: true,
+    progressUpdates: [],
+    activeCalls: [],
+    activities: [],
+    ownerNotes: [],
+    now: baseNow - 25 * 60 * 1000,
+  });
+  assert.ok(trackerLong.activeTurn, "long turn should start");
+  const originalStart = trackerLong.activeTurn.startedAt;
+  trackerLong.activeTurn.status = "finished";
+  trackerLong.activeTurn.endedAt = baseNow - 2 * 60 * 1000;
+  trackerLong.activeTurn.stage = "verify";
+  trackerLong.activeTurn.step = "Running tests";
+  trackerLong.activeTurn.timeline = [{ id: "tl_1", kind: "progress", summary: "step 1", ts: originalStart }];
+  trackerLong.activeTurn.plan = [{ id: "p_1", title: "Step 1", status: "done" }];
+  trackerLong.activeTurn = null;
+
+  trackerLong.sync({
+    curPath: "/app/pr50-long",
+    responses: [resp1],
+    userTurns: [q1],
+    generating: true,
+    progressUpdates: [],
+    activeCalls: [],
+    activities: [],
+    ownerNotes: [],
+    now: baseNow,
+  });
+  assert.ok(trackerLong.activeTurn, "briefly paused long turn should resume");
+  assert.equal(trackerLong.activeTurn.startedAt, originalStart, "long turn startedAt must be preserved");
+  assert.equal(trackerLong.activeTurn.timeline.length, 1, "long turn timeline must be preserved");
+  assert.equal(trackerLong.activeTurn.plan.length, 1, "long turn plan must be preserved");
+
+  // 2) Stale frozen turn (>15 min idle) resets latestProgressId, stage, step, needAttention, timeline, plan, startedAt
+  const trackerStale = new TurnProgressTracker();
+  const resp2 = makeResp("resp_stale_1");
+  const q2 = makeQuery("overnight chat");
+  trackerStale.sync({
+    curPath: "/app/pr50-stale",
+    responses: [resp2],
+    userTurns: [q2],
+    generating: true,
+    progressUpdates: [],
+    activeCalls: [],
+    activities: [],
+    ownerNotes: [],
+    now: baseNow - 12 * 60 * 60 * 1000,
+  });
+  const staleSlot = trackerStale.activeTurn;
+  staleSlot.status = "finished";
+  staleSlot.endedAt = baseNow - (TURN_PROGRESS_STALE_LIVE_MS + 60 * 1000);
+  staleSlot.latestProgressId = "prog_old";
+  staleSlot.stage = "verify";
+  staleSlot.step = "Stale step label";
+  staleSlot.needAttention = true;
+  staleSlot.timeline = [{ id: "tl_old", kind: "progress", summary: "old step", ts: staleSlot.startedAt }];
+  staleSlot.plan = [{ id: "plan_old", title: "Old plan", status: "done" }];
+  staleSlot.claimedProgressIds = ["prog_old"];
+  staleSlot.claimedToolIds = ["tool_old"];
+  staleSlot.claimedNoteIds = ["note_old"];
+  trackerStale.activeTurn = null;
+
+  trackerStale.sync({
+    curPath: "/app/pr50-stale",
+    responses: [resp2],
+    userTurns: [q2],
+    generating: true,
+    progressUpdates: [],
+    activeCalls: [],
+    activities: [],
+    ownerNotes: [],
+    now: baseNow,
+  });
+  assert.ok(trackerStale.activeTurn, "stale frozen turn should restart as live");
+  assert.equal(trackerStale.activeTurn.startedAt, baseNow, "stale frozen turn must reset startedAt");
+  assert.equal(trackerStale.activeTurn.latestProgressId, "", "latestProgressId must reset");
+  assert.equal(trackerStale.activeTurn.stage, "explore", "stage must reset to explore");
+  assert.equal(trackerStale.activeTurn.step, "", "step must reset");
+  assert.equal(trackerStale.activeTurn.needAttention, false, "needAttention must reset to false");
+  assert.deepEqual(trackerStale.activeTurn.timeline, [], "timeline must reset");
+  assert.deepEqual(trackerStale.activeTurn.plan, [], "plan must reset");
+  assert.deepEqual(trackerStale.activeTurn.claimedProgressIds, []);
+  assert.deepEqual(trackerStale.activeTurn.claimedToolIds, []);
+  assert.deepEqual(trackerStale.activeTurn.claimedNoteIds, []);
+
+  // 3) Global note filtering: skip expired/unassigned/>30m/out-of-window delivered, keep valid in-window global note
+  const trackerNotes = new TurnProgressTracker();
+  const resp3 = makeResp("resp_notes_1");
+  const q3 = makeQuery("check notes");
+  trackerNotes.sync({
+    curPath: "/app/pr50-notes",
+    responses: [resp3],
+    userTurns: [q3],
+    generating: true,
+    progressUpdates: [],
+    activeCalls: [],
+    activities: [],
+    ownerNotes: [
+      { id: "n_expired", scope: "global", status: "expired", text: "expired", createdAt: new Date(baseNow - 1000).toISOString() },
+      { id: "n_unassigned", scope: "global", status: "unassigned", text: "unassigned", createdAt: new Date(baseNow - 1000).toISOString() },
+      {
+        id: "n_old_ttl",
+        scope: "global",
+        status: "queued",
+        text: "too old",
+        createdAt: new Date(baseNow - TURN_PROGRESS_NOTE_TTL_MS - 1000).toISOString(),
+      },
+      {
+        id: "n_old_deliv",
+        scope: "global",
+        status: "delivered",
+        text: "old delivery",
+        createdAt: new Date(baseNow - 1000).toISOString(),
+        deliveredAt: new Date(baseNow - 10 * 60 * 1000).toISOString(),
+      },
+      {
+        id: "n_valid",
+        scope: "global",
+        status: "delivered",
+        text: "valid global note",
+        createdAt: new Date(baseNow - 500).toISOString(),
+        deliveredAt: new Date(baseNow + 100).toISOString(),
+      },
+    ],
+    now: baseNow,
+  });
+  assert.deepEqual(trackerNotes.activeTurn.claimedNoteIds, ["n_valid"], "only the valid in-window global note should be claimed");
+}
+
 await import("./test_notifications.mjs");
 
 console.log("[test_frontend] ALL PASSED (consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt + bg_completion_notify + drive_roots_switch + progress_updates + browser_connection_settings)");
