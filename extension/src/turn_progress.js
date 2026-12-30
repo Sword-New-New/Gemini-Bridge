@@ -537,6 +537,7 @@ export class TurnProgressTracker {
     this.hydratedChatPath = null;
     this.hydratingPromise = null;
     this.storeCache = null;
+    this._lastSyncContext = null;
     this.destroyed = false;
   }
 
@@ -563,6 +564,7 @@ export class TurnProgressTracker {
     this.claimedProgressIds = new Set();
     this.claimedToolIds = new Set();
     this.claimedNoteIds = new Set();
+    this._lastSyncContext = null;
   }
 
   async ensureHydrated(chatPath, onReady = null) {
@@ -860,7 +862,7 @@ export class TurnProgressTracker {
         continue;
       }
       if (turn.status === "finished") {
-        item.status = "succeeded";
+        item.status = "interrupted";
         if (Number.isFinite(item.startedAtMs) && turn.endedAt && turn.endedAt >= item.startedAtMs) {
           item.durationMs = turn.endedAt - item.startedAtMs;
         }
@@ -957,7 +959,28 @@ export class TurnProgressTracker {
     });
 
     const respGrew = respList.length > this.prevResponseCount && this.prevResponseCount > 0;
+    const respShrank = this.prevResponseCount > 0 && respList.length < this.prevResponseCount;
     const genStarted = !this.prevGenerating && Boolean(generating);
+    const prevContext = this._lastSyncContext;
+    this._lastSyncContext = { curPath: safePath, progressUpdates, activeCalls, activities, ownerNotes };
+
+    // 若检测到编辑更早提问导致轮次缩减，主动冻结旧 activeTurn 并裁剪已被删除的后续轮次
+    if (this.activeTurn && (!latestId || latestId.turnIndex < this.activeTurn.turnIndex || respList.length <= this.activeTurn.turnIndex)) {
+      this._finalizeTurn(this.activeTurn, prevContext || this._lastSyncContext, now);
+    }
+    if (respShrank) {
+      const prunedKeys = new Set();
+      this.turns = this.turns.filter((t) => {
+        if (t.turnIndex >= respList.length) {
+          prunedKeys.add(t.turnKey);
+          return false;
+        }
+        return true;
+      });
+      if (this.finishCandidateKey && prunedKeys.has(this.finishCandidateKey)) {
+        this.cancelFinishDebounce();
+      }
+    }
 
     // 若检测到新的一轮开始（新增 model-response 或新发送），先把旧活跃轮冻结
     if (this.activeTurn && latestId) {
@@ -1008,6 +1031,36 @@ export class TurnProgressTracker {
           alreadyFrozen.status = "live";
           alreadyFrozen.endedAt = null;
           this.activeTurn = alreadyFrozen;
+        } else if (
+          !hasPendingSend &&
+          !hasUnansweredUserTurn &&
+          !withinResumeWindow &&
+          Boolean(latestRespBusy || genStarted || hasActiveCall || domMcpCalling || unclaimedRecentProgress.length > 0)
+        ) {
+          // 超过续传窗口且同一 turnKey 重新开始生成（如点击「重新生成」），替换旧轮次并开启全新记录
+          this.turns = this.turns.filter((t) => t !== alreadyFrozen);
+          this.pendingTurnStart = null;
+          const regenTurn = {
+            turnKey: latestId.turnKey,
+            turnIndex: latestId.turnIndex,
+            queryHash: latestId.queryHash,
+            status: "live",
+            startedAt: now,
+            startedFromSend: false,
+            endedAt: null,
+            elapsedMs: 0,
+            latestProgressId: "",
+            stage: "explore",
+            step: "",
+            needAttention: false,
+            plan: [],
+            timeline: [],
+            claimedProgressIds: [],
+            claimedToolIds: [],
+            claimedNoteIds: [],
+          };
+          this.turns.push(regenTurn);
+          this.activeTurn = regenTurn;
         }
       } else if (busyNow || unclaimedRecentProgress.length > 0 || respGrew || genStarted || hasPendingSend) {
         const fromSend = this.pendingTurnStart !== null;
@@ -1106,7 +1159,7 @@ export class TurnProgressTracker {
               this.cancelFinishDebounce();
               return;
             }
-            this._finalizeTurn(candidate, null, Date.now());
+            this._finalizeTurn(candidate, this._lastSyncContext, Date.now());
           }, this.finishDebounceMs);
         }
       }
@@ -1133,6 +1186,7 @@ export class TurnProgressTracker {
 
   destroy() {
     this.destroyed = true;
+    this._lastSyncContext = null;
     this.cancelFinishDebounce();
   }
 }

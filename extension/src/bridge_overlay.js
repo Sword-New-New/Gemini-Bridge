@@ -14291,19 +14291,45 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     return btn;
   }
 
+  function fileCardsSignature(rawText) {
+    const s = String(rawText || "");
+    let hash = 2166136261;
+    for (let i = 0; i < s.length; i++) {
+      hash ^= s.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    return `${s.length}:${(hash >>> 0).toString(36)}`;
+  }
+
+  function clearStaleFileCardHost(blockHost) {
+    if (!blockHost) return;
+    if (blockHost.getAttribute?.("data-gb-file-cards-hidden") === "1") {
+      blockHost.removeAttribute("data-gb-file-cards-hidden");
+    }
+    const prevSibling = blockHost.previousSibling;
+    if (prevSibling && prevSibling.nodeType === 1 && prevSibling.getAttribute?.("data-gb-file-cards") === "1") {
+      prevSibling.remove();
+    }
+  }
+
   function applyResolvedFileCards(blockHost, preEl, resolvedItems, chatPath, rawText) {
     if (!blockHost?.parentElement) return;
+    const sig = fileCardsSignature(rawText);
     const prevSibling = blockHost.previousSibling;
+    const isFileCardsEl = Boolean(
+      prevSibling && prevSibling.nodeType === 1 && prevSibling.getAttribute?.("data-gb-file-cards") === "1"
+    );
     const hasCards =
-      prevSibling &&
-      prevSibling.nodeType === 1 &&
-      prevSibling.getAttribute?.("data-gb-file-cards") === "1" &&
-      prevSibling.getAttribute?.("data-gb-chat-path") === chatPath;
+      isFileCardsEl &&
+      prevSibling.getAttribute?.("data-gb-chat-path") === chatPath &&
+      prevSibling.getAttribute?.("data-gb-file-cards-sig") === sig;
     if (!hasCards) {
+      if (isFileCardsEl) prevSibling.remove();
       const cardsEl = document.createElement("div");
       cardsEl.className = "gb-file-cards";
       cardsEl.setAttribute("data-gb-file-cards", "1");
       cardsEl.setAttribute("data-gb-chat-path", chatPath);
+      cardsEl.setAttribute("data-gb-file-cards-sig", sig);
       for (const item of resolvedItems) {
         cardsEl.append(createFileCardButton(item, chatPath));
       }
@@ -14356,8 +14382,12 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
 
       const parsed = parseFileCardsBlock(rawText);
-      if (parsed === null) continue;
+      if (parsed === null) {
+        clearStaleFileCardHost(blockHost);
+        continue;
+      }
       if (!parsed.valid) {
+        clearStaleFileCardHost(blockHost);
         addBoundedSet(failedFileCardsCache, cacheKey);
         fileCardBlockState.set(preEl, { chatPath, rawText, status: "failed" });
         continue;
@@ -15007,11 +15037,17 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (event.isTrusted === false) return;
     const clickedBtn = target?.closest?.("button");
     if (clickedBtn) {
-      const btnHint = `${clickedBtn.getAttribute?.("aria-label") || ""} ${clickedBtn.textContent || ""}`.toLowerCase();
-      if (btnHint.includes("send") || btnHint.includes("发送") || clickedBtn.className?.includes?.("send")) {
-        if (state.connectorDraftActive) commitPendingDraftActivation();
-        turnProgressTracker.markPendingSend();
-        markBgTurnPendingStart();
+      const inComposer = Boolean(
+        (cachedFound?.pill && cachedFound.pill.contains(clickedBtn)) ||
+          clickedBtn.closest?.("form, input-area-v2, .input-area-container, [data-gemini-bridge-composer]")
+      );
+      if (inComposer) {
+        const btnHint = `${clickedBtn.getAttribute?.("aria-label") || ""} ${clickedBtn.textContent || ""}`.toLowerCase();
+        if (btnHint.includes("send") || btnHint.includes("发送") || clickedBtn.className?.includes?.("send")) {
+          if (state.connectorDraftActive) commitPendingDraftActivation();
+          turnProgressTracker.markPendingSend();
+          markBgTurnPendingStart();
+        }
       }
     }
     // 提前刷新停泊坐标接力（防止点击 <a> 发起新对话触发跨文档重载时丢掉起飞位置）
@@ -15100,6 +15136,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     let external = false;
     let instantConsent = false;
+    let addedFileCardCandidate = false;
     let checkedAdded = 0;
     for (const rec of records) {
       const t = rec.target;
@@ -15137,6 +15174,21 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         if (allBridgeNodes) continue;
       }
       external = true;
+      if (!addedFileCardCandidate && addedNodes && addedNodes.length > 0) {
+        for (let i = 0; i < addedNodes.length; i++) {
+          const added = addedNodes[i];
+          if (!(added instanceof Element)) continue;
+          const tag = added.tagName;
+          if (tag === "PRE" || tag === "CODE-BLOCK") {
+            addedFileCardCandidate = true;
+            break;
+          }
+          if (added.childElementCount > 0 && added.childElementCount <= 16 && added.querySelector?.("pre, code-block")) {
+            addedFileCardCandidate = true;
+            break;
+          }
+        }
+      }
       if (!instantConsent && addedNodes && addedNodes.length > 0 && checkedAdded < MAX_INSTANT_CONSENT_CHECKS) {
         for (let i = 0; i < addedNodes.length && checkedAdded < MAX_INSTANT_CONSENT_CHECKS; i++) {
           const added = addedNodes[i];
@@ -15174,7 +15226,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       scanWebConsent();
     }
     // 已校验过的文件卡片若被框架重挂，0ms 同步恢复隐藏并重插卡片，避免发送新消息时闪回原文
-    if (resolvedFileCardsCache.size > 0 && canUseFileCards()) {
+    if (addedFileCardCandidate && resolvedFileCardsCache.size > 0 && canUseFileCards()) {
       scanFileCardBlocks({ cacheOnly: true });
     }
     clearTimeout(mutateTimer);
