@@ -14370,6 +14370,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
       }
       if (cacheOnly) continue;
       if (failedFileCardsCache.has(cacheKey)) {
+        clearStaleFileCardHost(blockHost);
         fileCardBlockState.set(preEl, { chatPath, rawText, status: "failed" });
         continue;
       }
@@ -14406,6 +14407,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
           try {
             res = await transport.resolveFileCard(item.fileRef, chatPath);
           } catch (err) {
+            clearStaleFileCardHost(blockHost);
             if (isTerminalFileCardError(err)) {
               addBoundedSet(failedFileCardsCache, cacheKey);
               fileCardBlockState.set(preEl, { chatPath, rawText, status: "failed" });
@@ -14415,6 +14417,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
             return;
           }
           if (!res || typeof res.path !== "string" || !res.path) {
+            clearStaleFileCardHost(blockHost);
             addBoundedSet(failedFileCardsCache, cacheKey);
             fileCardBlockState.set(preEl, { chatPath, rawText, status: "failed" });
             return;
@@ -15039,7 +15042,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (clickedBtn) {
       const inComposer = Boolean(
         (cachedFound?.pill && cachedFound.pill.contains(clickedBtn)) ||
-          clickedBtn.closest?.("form, input-area-v2, .input-area-container, [data-gemini-bridge-composer]")
+          clickedBtn.closest?.("form, input-container, input-area-v2, .input-area-container, [data-gemini-bridge-composer]")
       );
       if (inComposer) {
         const btnHint = `${clickedBtn.getAttribute?.("aria-label") || ""} ${clickedBtn.textContent || ""}`.toLowerCase();
@@ -15136,7 +15139,7 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     }
     let external = false;
     let instantConsent = false;
-    let addedFileCardCandidate = false;
+    let fileCardDomChanged = false;
     let checkedAdded = 0;
     for (const rec of records) {
       const t = rec.target;
@@ -15174,17 +15177,33 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
         if (allBridgeNodes) continue;
       }
       external = true;
-      if (!addedFileCardCandidate && addedNodes && addedNodes.length > 0) {
+      if (!fileCardDomChanged && addedNodes && addedNodes.length > 0) {
         for (let i = 0; i < addedNodes.length; i++) {
           const added = addedNodes[i];
           if (!(added instanceof Element)) continue;
           const tag = added.tagName;
           if (tag === "PRE" || tag === "CODE-BLOCK") {
-            addedFileCardCandidate = true;
+            fileCardDomChanged = true;
             break;
           }
           if (added.childElementCount > 0 && added.childElementCount <= 16 && added.querySelector?.("pre, code-block")) {
-            addedFileCardCandidate = true;
+            fileCardDomChanged = true;
+            break;
+          }
+        }
+      }
+      const removedNodes = rec.removedNodes;
+      if (!fileCardDomChanged && removedNodes && removedNodes.length > 0) {
+        for (let i = 0; i < removedNodes.length; i++) {
+          const removed = removedNodes[i];
+          if (!(removed instanceof Element)) continue;
+          if (
+            removed.getAttribute?.("data-gb-file-cards") === "1" ||
+            (removed.childElementCount > 0 &&
+              removed.childElementCount <= 16 &&
+              removed.querySelector?.('[data-gb-file-cards="1"]'))
+          ) {
+            fileCardDomChanged = true;
             break;
           }
         }
@@ -15225,8 +15244,8 @@ export function mountGeminiBridgeOverlay({ transport, theme = "dark", shadowMode
     if (instantConsent) {
       scanWebConsent();
     }
-    // 已校验过的文件卡片若被框架重挂，0ms 同步恢复隐藏并重插卡片，避免发送新消息时闪回原文
-    if (addedFileCardCandidate && resolvedFileCardsCache.size > 0 && canUseFileCards()) {
+    // 已校验过的文件卡片若被框架重挂或移除，0ms 同步恢复隐藏并重插卡片，避免发送新消息时闪回原文
+    if (fileCardDomChanged && resolvedFileCardsCache.size > 0 && canUseFileCards()) {
       scanFileCardBlocks({ cacheOnly: true });
     }
     clearTimeout(mutateTimer);

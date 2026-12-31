@@ -8203,6 +8203,23 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     assert.equal(regenTracker.turns[0].status, "finished");
 
     const tRegen = t0 + 120_000;
+    // Issue #76 防回退：超过 60s 时仅全局 generating=true 而 latestRespBusy=false，绝不得删除旧冻结轮次
+    regenTracker.sync({
+      curPath: "/app/regen-chat",
+      responses: [mkResp("r1", false)],
+      userTurns: [mkUser("prompt 1")],
+      generating: true,
+      progressUpdates: [],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: tRegen - 1000,
+    });
+    assert.equal(regenTracker.turns.length, 1, "仅全局 generating=true 时不得误删旧冻结轮次");
+    assert.equal(regenTracker.turns[0].status, "finished", "旧冻结轮次应保持 finished");
+    assert.equal(regenTracker.activeTurn, null, "latestRespBusy=false 时不应开启重生成轮次");
+
+    // 同一响应节点本身重新进入 busy（aria-busy="true"）时才替换旧冻结轮次并清理旧 claimed IDs
     regenTracker.sync({
       curPath: "/app/regen-chat",
       responses: [mkResp("r1", true)],
@@ -8215,15 +8232,24 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       now: tRegen,
     });
     assert.equal(regenTracker.turns.length, 1, "重新生成应替换旧冻结轮次而非堆叠重复轮次");
-    assert.equal(regenTracker.activeTurn?.status, "live", "超过 60s 的重新生成必须开启全新 live 轮次");
+    assert.equal(regenTracker.activeTurn?.status, "live", "超过 60s 且 latestRespBusy=true 的重新生成必须开启全新 live 轮次");
+    assert.ok(!regenTracker.claimedProgressIds.has("p_old"), "替换旧轮次时应清理其旧 claimedProgressIds");
     assert.ok(
       regenTracker.activeTurn?.timeline.some((x) => x.id === "p_new") &&
         !regenTracker.activeTurn?.timeline.some((x) => x.id === "p_old"),
       "重新生成的轮次应仅包含新进度而非拼接旧进度"
     );
 
-    // 2B) 编辑更早提问导致 respList.length 缩小时，应主动 finalize 并裁剪后续轮次
-    const editTracker = new TurnProgressTracker({ finishDebounceMs: 0, storage: null });
+    // 2B) 编辑更早提问导致 respList.length 缩小时：忽略瞬态空 DOM；先裁剪再落盘
+    const trimStore = new Map();
+    const trimStorage = {
+      get: async (k) => (trimStore.has(k) ? JSON.parse(JSON.stringify(trimStore.get(k))) : null),
+      set: async (k, v) => {
+        trimStore.set(k, JSON.parse(JSON.stringify(v)));
+      },
+    };
+    const editTracker = new TurnProgressTracker({ finishDebounceMs: 0, storage: trimStorage });
+    await editTracker.ensureHydrated("/app/edit-chat");
     editTracker.sync({
       curPath: "/app/edit-chat",
       responses: [mkResp("r0"), mkResp("r1"), mkResp("r2", true)],
@@ -8236,6 +8262,20 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       now: t0,
     });
     assert.equal(editTracker.activeTurn?.turnIndex, 2);
+    // 瞬态空 DOM（如切路由/虚拟列表卸载）绝不得清空整聊轮次
+    editTracker.sync({
+      curPath: "/app/edit-chat",
+      responses: [],
+      userTurns: [],
+      generating: false,
+      progressUpdates: [],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: t0 + 1000,
+    });
+    assert.equal(editTracker.turns.length, 1, "瞬态 responses=[] 不得清空已跟踪轮次");
+    // 真实编辑更早提问导致 3 -> 2 时，裁剪 turnIndex >= 2 且落盘数据不含被裁轮次
     editTracker.sync({
       curPath: "/app/edit-chat",
       responses: [mkResp("r0"), mkResp("r1", true)],
@@ -8247,12 +8287,16 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       ownerNotes: [],
       now: t0 + 2000,
     });
+    await new Promise((r) => setTimeout(r, 20));
     assert.ok(
       editTracker.turns.every((t) => t.turnIndex < 2),
       "轮次缩减后应裁剪已被删除的后续轮次记录"
     );
+    const savedEdit = trimStore.get("gemini_bridge_turn_progress_v1")?.chats?.["/app/edit-chat"]?.turns || [];
+    assert.ok(savedEdit.every((t) => t.turnIndex < 2), "裁剪后的持久化数据不得残留已被删除的轮次");
 
-    // 2C) 提前停止生成时，未完成且未被 activities 确认的 running 工具应标为 interrupted
+    // 2C) 提前停止生成：仅当工具在 finalize 时仍活跃于 activeCalls（明确早停证据）才标 interrupted；
+    //     已退出 activeCalls 但 activities 尚未轮询回来的快速完成工具应收敛为 succeeded
     const stopTracker = new TurnProgressTracker({ finishDebounceMs: 20, storage: null });
     stopTracker.sync({
       curPath: "/app/stop-chat",
@@ -8260,7 +8304,10 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       userTurns: [mkUser("run cmd")],
       generating: true,
       progressUpdates: [],
-      activeCalls: [{ id: "call_stop_1", sessionPath: "/app/stop-chat", action: "run_command", summary: "sleep 60", startedAt: new Date(t0 + 100).toISOString() }],
+      activeCalls: [
+        { id: "call_stop_active", sessionPath: "/app/stop-chat", action: "run_command", summary: "sleep 60", startedAt: new Date(t0 + 100).toISOString() },
+        { id: "call_fast_done", sessionPath: "/app/stop-chat", action: "read_file", summary: "a.txt", startedAt: new Date(t0 + 120).toISOString() },
+      ],
       activities: [],
       ownerNotes: [],
       now: t0,
@@ -8277,9 +8324,36 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
       now: t0 + 1000,
     });
     await new Promise((r) => setTimeout(r, 40));
-    const stoppedTool = stopTracker.turns[0]?.timeline.find((x) => x.id === "call_stop_1");
-    assert.equal(stoppedTool?.status, "interrupted", "提前停止时未完成的 running 工具应标为 interrupted 而非 succeeded");
+    const fastDoneTool = stopTracker.turns[0]?.timeline.find((x) => x.id === "call_fast_done");
+    assert.equal(fastDoneTool?.status, "succeeded", "已退出 activeCalls 的快速完成工具不得被误标为 interrupted");
     stopTracker.destroy();
+
+    const activeStopTracker = new TurnProgressTracker({ finishDebounceMs: 0, storage: null });
+    activeStopTracker.sync({
+      curPath: "/app/stop-active-chat",
+      responses: [mkResp("rs2", true)],
+      userTurns: [mkUser("run cmd")],
+      generating: true,
+      progressUpdates: [],
+      activeCalls: [{ id: "call_still_active", sessionPath: "/app/stop-active-chat", action: "run_command", summary: "sleep 60", startedAt: new Date(t0 + 100).toISOString() }],
+      activities: [],
+      ownerNotes: [],
+      now: t0,
+    });
+    activeStopTracker._finalizeTurn(
+      activeStopTracker.activeTurn,
+      {
+        curPath: "/app/stop-active-chat",
+        progressUpdates: [],
+        activeCalls: [{ id: "call_still_active", sessionPath: "/app/stop-active-chat", action: "run_command", summary: "sleep 60", startedAt: new Date(t0 + 100).toISOString() }],
+        activities: [],
+        ownerNotes: [],
+      },
+      t0 + 500
+    );
+    const interruptedTool = activeStopTracker.turns[0]?.timeline.find((x) => x.id === "call_still_active");
+    assert.equal(interruptedTool?.status, "interrupted", "轮次结束时仍活跃在 activeCalls 中的工具应标为 interrupted");
+    activeStopTracker.destroy();
 
     // 3) [P1] 文件卡片节点复用：替换内容签名刷新卡片 + 复用于普通代码块时解除隐藏并移除旧卡片
     const fcDoc = makeDoc();
@@ -8340,7 +8414,45 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(fcBlock.getAttribute("data-gb-file-cards-hidden"), null, "复用为普通代码块时应移除隐藏标记");
     assert.equal(fcResp.querySelector('[data-gb-file-cards="1"]'), null, "复用为普通代码块时应移除旧文件卡片容器");
+
+    // 复用同一 <code-block> 为失效/报错的 GB_FILES_V1 -> 同样清除隐藏标记和旧卡片
+    const refFail = "gbf_33333333333333333333333333333333";
+    fcCode.textContent = `GB_FILES_V1\n{"files":[{"label":"b.txt","fileRef":"${refB}"}]}`;
+    fcOv.rescanPaths();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(fcResp.querySelector('[data-gb-file-cards="1"]'), "重新渲染有效文件卡片");
     fcOv.destroy();
+
+    const fcFailOv = mountGeminiBridgeOverlay({
+      transport: {
+        mode: "extension",
+        getDashboard: async () => ({
+          service: { state: "ready", version: "0.3.0", port: 47645 },
+          enforcement: "active",
+          capabilities: { fileCards: true },
+          projects: [{ id: "p1", path: "/workspace/p1", tasks: [], isDefault: true }],
+          connections: [{ id: "conn-1", label: "demo" }],
+          policies: [],
+          plugins: [],
+          pendingCount: 0,
+          activeCalls: [],
+        }),
+        listApprovals: async () => ({ items: [] }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+        resolveFileCard: async () => {
+          throw Object.assign(new Error("not found"), { code: "not_found" });
+        },
+        revealFileCard: async () => ({ opened: true }),
+      },
+      shadowMode: "open",
+    });
+    fcCode.textContent = `GB_FILES_V1\n{"files":[{"label":"missing.txt","fileRef":"${refFail}"}]}`;
+    await new Promise((r) => setTimeout(r, 40));
+    fcFailOv.rescanPaths();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(fcBlock.getAttribute("data-gb-file-cards-hidden"), null, "resolveFileCard 报错时应清除旧隐藏标记");
+    assert.equal(fcResp.querySelector('[data-gb-file-cards="1"]'), null, "resolveFileCard 报错时应移除旧文件卡片容器");
+    fcFailOv.destroy();
 
     // 4) [P2] api.js getDashboard: 单次 invalid_request 后遇到版本变化应恢复携带 chatPath
     const origChrome = globalThis.chrome;
