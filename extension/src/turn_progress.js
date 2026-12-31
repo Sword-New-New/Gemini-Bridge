@@ -537,6 +537,7 @@ export class TurnProgressTracker {
     this.hydratedChatPath = null;
     this.hydratingPromise = null;
     this.storeCache = null;
+    this._lastSyncContext = null;
     this.destroyed = false;
   }
 
@@ -563,6 +564,7 @@ export class TurnProgressTracker {
     this.claimedProgressIds = new Set();
     this.claimedToolIds = new Set();
     this.claimedNoteIds = new Set();
+    this._lastSyncContext = null;
   }
 
   async ensureHydrated(chatPath, onReady = null) {
@@ -608,25 +610,28 @@ export class TurnProgressTracker {
     return this.hydratingPromise;
   }
 
-  async persistChatTurns(chatPath = this.chatPath) {
+  async persistChatTurns(chatPath = this.chatPath, allowEmpty = false) {
     if (this.destroyed || !chatPath || this.isHomePath(chatPath)) return;
     const finished = this.turns
       .filter((t) => t.status === "finished" && (t.timeline.length > 0 || t.plan.length > 0))
       .map(sanitizeTurnRecord)
       .filter(Boolean);
-    if (finished.length === 0) return;
+    if (finished.length === 0 && !allowEmpty) return;
     try {
       const fresh = await this.storage.get(TURN_PROGRESS_STORAGE_KEY);
       const existing = fresh || this.storeCache || { version: 1, chats: {} };
+      const nextChats = { ...(existing.chats || {}) };
+      if (finished.length === 0) {
+        delete nextChats[chatPath];
+      } else {
+        nextChats[chatPath] = {
+          updatedAt: Date.now(),
+          turns: finished,
+        };
+      }
       const nextRaw = {
         version: 1,
-        chats: {
-          ...(existing.chats || {}),
-          [chatPath]: {
-            updatedAt: Date.now(),
-            turns: finished,
-          },
-        },
+        chats: nextChats,
       };
       const pruned = pruneTurnStore(nextRaw);
       this.storeCache = pruned;
@@ -851,12 +856,22 @@ export class TurnProgressTracker {
       }
     }
 
-    // 若轮次已结束，或运行中工具已连续不在 activeCalls 里，将残留 running 收敛为 succeeded
+    // 若轮次已结束，或运行中工具已连续不在 activeCalls 里，收敛状态：
+    // 仅在轮次结束且该工具仍活跃在 activeCalls 中（有明确早停中断证据）时标 interrupted，避免 2~5s 轮询延迟误标
     const hasAuthoritativeActive = Array.isArray(activeCalls);
     for (const item of turn.timeline) {
       if (item.type !== "tool" || item.status !== "running") continue;
       if (activeIdSet.has(item.id)) {
-        delete item._missingActivePolls;
+        if (turn.status === "finished") {
+          item.status = "interrupted";
+          if (Number.isFinite(item.startedAtMs) && turn.endedAt && turn.endedAt >= item.startedAtMs) {
+            item.durationMs = turn.endedAt - item.startedAtMs;
+          }
+          delete item._missingActivePolls;
+          changed = true;
+        } else {
+          delete item._missingActivePolls;
+        }
         continue;
       }
       if (turn.status === "finished") {
@@ -957,7 +972,42 @@ export class TurnProgressTracker {
     });
 
     const respGrew = respList.length > this.prevResponseCount && this.prevResponseCount > 0;
+    const respShrank = this.prevResponseCount > 0 && respList.length > 0 && respList.length < this.prevResponseCount;
     const genStarted = !this.prevGenerating && Boolean(generating);
+    const prevContext = this._lastSyncContext;
+    this._lastSyncContext = { curPath: safePath, progressUpdates, activeCalls, activities, ownerNotes };
+
+    const deleteClaimedForTurn = (t) => {
+      for (const id of t.claimedProgressIds || []) this.claimedProgressIds.delete(id);
+      for (const id of t.claimedToolIds || []) this.claimedToolIds.delete(id);
+      for (const id of t.claimedNoteIds || []) this.claimedNoteIds.delete(id);
+    };
+
+    // 若检测到编辑更早提问导致轮次缩减（忽略瞬态空 DOM respList.length === 0），先裁剪再落盘
+    if (respShrank) {
+      const prunedKeys = new Set();
+      let droppedActive = false;
+      this.turns = this.turns.filter((t) => {
+        if (t.turnIndex >= respList.length) {
+          prunedKeys.add(t.turnKey);
+          if (t === this.activeTurn) droppedActive = true;
+          deleteClaimedForTurn(t);
+          return false;
+        }
+        return true;
+      });
+      if (droppedActive) {
+        this.cancelFinishDebounce();
+        this.activeTurn = null;
+      } else if (this.finishCandidateKey && prunedKeys.has(this.finishCandidateKey)) {
+        this.cancelFinishDebounce();
+      }
+      if (prunedKeys.size > 0) {
+        void this.persistChatTurns(this.chatPath, true);
+      }
+    } else if (this.activeTurn && latestId && latestId.turnIndex < this.activeTurn.turnIndex) {
+      this._finalizeTurn(this.activeTurn, prevContext || this._lastSyncContext, now);
+    }
 
     // 若检测到新的一轮开始（新增 model-response 或新发送），先把旧活跃轮冻结
     if (this.activeTurn && latestId) {
@@ -1008,6 +1058,51 @@ export class TurnProgressTracker {
           alreadyFrozen.status = "live";
           alreadyFrozen.endedAt = null;
           this.activeTurn = alreadyFrozen;
+        } else if (
+          !hasPendingSend &&
+          !hasUnansweredUserTurn &&
+          !withinResumeWindow &&
+          latestRespBusy
+        ) {
+          // 超过续传窗口且同一响应节点本身重新进入 busy（如点击「重新生成」），严格禁止由全局 genStarted 误删历史轮次
+          this.turns = this.turns.filter((t) => t !== alreadyFrozen);
+          deleteClaimedForTurn(alreadyFrozen);
+          let regenStartTs = now;
+          const regenCandidates = [];
+          for (const p of unclaimedRecentProgress) {
+            const ts = Date.parse(p.createdAt);
+            if (Number.isFinite(ts)) regenCandidates.push(ts);
+          }
+          for (const c of Array.isArray(activeCalls) ? activeCalls : []) {
+            if (!c || !this._matchesSession(c.sessionPath, safePath)) continue;
+            const ts = Date.parse(c.startedAt || "");
+            if (Number.isFinite(ts)) regenCandidates.push(ts);
+          }
+          if (regenCandidates.length > 0) {
+            regenStartTs = Math.min(regenStartTs, ...regenCandidates);
+          }
+          this.pendingTurnStart = null;
+          const regenTurn = {
+            turnKey: latestId.turnKey,
+            turnIndex: latestId.turnIndex,
+            queryHash: latestId.queryHash,
+            status: "live",
+            startedAt: regenStartTs,
+            startedFromSend: false,
+            endedAt: null,
+            elapsedMs: 0,
+            latestProgressId: "",
+            stage: "explore",
+            step: "",
+            needAttention: false,
+            plan: [],
+            timeline: [],
+            claimedProgressIds: [],
+            claimedToolIds: [],
+            claimedNoteIds: [],
+          };
+          this.turns.push(regenTurn);
+          this.activeTurn = regenTurn;
         }
       } else if (busyNow || unclaimedRecentProgress.length > 0 || respGrew || genStarted || hasPendingSend) {
         const fromSend = this.pendingTurnStart !== null;
@@ -1106,13 +1201,15 @@ export class TurnProgressTracker {
               this.cancelFinishDebounce();
               return;
             }
-            this._finalizeTurn(candidate, null, Date.now());
+            this._finalizeTurn(candidate, this._lastSyncContext, Date.now());
           }, this.finishDebounceMs);
         }
       }
     }
 
-    this.prevResponseCount = respList.length;
+    if (respList.length > 0) {
+      this.prevResponseCount = respList.length;
+    }
     this.prevGenerating = Boolean(generating);
 
     // 将本聊天所有有内容的轮次匹配到页面上的 model-response 节点
@@ -1133,6 +1230,7 @@ export class TurnProgressTracker {
 
   destroy() {
     this.destroyed = true;
+    this._lastSyncContext = null;
     this.cancelFinishDebounce();
   }
 }

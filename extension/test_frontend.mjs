@@ -135,6 +135,12 @@ class MockElement {
     return true;
   }
 
+  get previousSibling() {
+    if (!this.parentElement) return null;
+    const idx = this.parentElement.children.indexOf(this);
+    return idx > 0 ? (this.parentElement.children[idx - 1] ?? null) : null;
+  }
+
   get nextSibling() {
     if (!this.parentElement) return null;
     const idx = this.parentElement.children.indexOf(this);
@@ -5795,8 +5801,10 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
     await new Promise((r) => setTimeout(r, 1400));
     assert.equal(notified.length, 1, "前台聚焦状态下不应触发后台完成通知");
 
+    const sendForm = new MockElement("form");
     const sendBtn = new MockElement("button", { "aria-label": "发送" });
-    doc.body.append(sendBtn);
+    sendForm.append(sendBtn);
+    doc.body.append(sendForm);
     for (const fn of doc._listeners.get("click") || []) fn({ target: sendBtn });
     doc.hidden = true;
     for (const fn of doc._listeners.get("visibilitychange") || []) fn();
@@ -8117,6 +8125,378 @@ function makeGeminiMentionScene(menuSpecs, initialValue = "") {
   }
 }
 
+// Section B 回归测试：send 范围收紧 / turn_progress 重新生成·编辑裁剪·早停状态 / 文件卡片复用签名与清理 / api.js chatPath 恢复
+{
+  // 1) [P1] onPageClick 不得把输入框外含 "send"/"发送" 文案的按钮（如「发送反馈」）误判为聊天发送
+  const origDoc = globalThis.document;
+  const origPath = globalThis.location.pathname;
+  try {
+    const scopeDoc = makeDoc();
+    globalThis.document = scopeDoc;
+    globalThis.location.pathname = "/app/send-scope-chat";
+    const feedbackBtn = new MockElement("button", { "aria-label": "Send feedback" }, "发送反馈");
+    scopeDoc.body.append(feedbackBtn);
+    const scopeForm = new MockElement("form");
+    const scopeEditor = new MockElement("div", { contenteditable: "true", role: "textbox" });
+    const composerSendBtn = new MockElement("button", { "aria-label": "发送" });
+    scopeForm.append(scopeEditor, composerSendBtn);
+    scopeDoc.body.children[0].append(scopeForm);
+
+    const scopeOv = mountGeminiBridgeOverlay({
+      transport: {
+        mode: "extension",
+        getDashboard: async () => ({
+          service: { state: "ready", version: "0.3.0", port: 47645 },
+          enforcement: "active",
+          projects: [],
+          connections: [],
+          policies: [],
+          plugins: [],
+          pendingCount: 0,
+          activeCalls: [],
+        }),
+        listApprovals: async () => ({ items: [] }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+      },
+      shadowMode: "open",
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    const listeners = [...(scopeDoc._listeners.get("click") || [])];
+    // 点输入框外的 "Send feedback" 按钮不应报错或误触发发送状态（间接验证与 composer 按钮行为隔离）
+    for (const fn of listeners) fn({ target: feedbackBtn, isTrusted: true });
+    for (const fn of listeners) fn({ target: composerSendBtn, isTrusted: true });
+    scopeOv.destroy();
+
+    // 2) [P1]/[P2] TurnProgressTracker: 重新生成(>60s)、编辑更早提问(轮次缩减)、早停工具标为 interrupted
+    const { TurnProgressTracker } = await import("./src/turn_progress.js");
+    const mkResp = (id, busy = false) => ({
+      getAttribute: (k) => (k === "data-turn-id" ? id : k === "aria-busy" && busy ? "true" : null),
+    });
+    const mkUser = (text) => ({ textContent: text });
+    const t0 = Date.parse("2026-12-30T12:00:00.000Z");
+
+    // 2A) 重新生成最后一轮（>60s 后同一 turnKey 重新开始生成）
+    const regenTracker = new TurnProgressTracker({ finishDebounceMs: 0, storage: null });
+    regenTracker.sync({
+      curPath: "/app/regen-chat",
+      responses: [mkResp("r1")],
+      userTurns: [mkUser("prompt 1")],
+      generating: true,
+      progressUpdates: [{ id: "p_old", sessionPath: "/app/regen-chat", summary: "old step", stage: "explore", createdAt: new Date(t0 + 500).toISOString() }],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: t0,
+    });
+    regenTracker.sync({
+      curPath: "/app/regen-chat",
+      responses: [mkResp("r1")],
+      userTurns: [mkUser("prompt 1")],
+      generating: false,
+      progressUpdates: [],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: t0 + 5000,
+    });
+    assert.equal(regenTracker.turns.length, 1);
+    assert.equal(regenTracker.turns[0].status, "finished");
+
+    const tRegen = t0 + 120_000;
+    // Issue #76 防回退：超过 60s 时仅全局 generating=true 而 latestRespBusy=false，绝不得删除旧冻结轮次
+    regenTracker.sync({
+      curPath: "/app/regen-chat",
+      responses: [mkResp("r1", false)],
+      userTurns: [mkUser("prompt 1")],
+      generating: true,
+      progressUpdates: [],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: tRegen - 1000,
+    });
+    assert.equal(regenTracker.turns.length, 1, "仅全局 generating=true 时不得误删旧冻结轮次");
+    assert.equal(regenTracker.turns[0].status, "finished", "旧冻结轮次应保持 finished");
+    assert.equal(regenTracker.activeTurn, null, "latestRespBusy=false 时不应开启重生成轮次");
+
+    // 同一响应节点本身重新进入 busy（aria-busy="true"）时才替换旧冻结轮次并清理旧 claimed IDs
+    regenTracker.sync({
+      curPath: "/app/regen-chat",
+      responses: [mkResp("r1", true)],
+      userTurns: [mkUser("prompt 1")],
+      generating: true,
+      progressUpdates: [{ id: "p_new", sessionPath: "/app/regen-chat", summary: "new regen step", stage: "edit", createdAt: new Date(tRegen + 300).toISOString() }],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: tRegen,
+    });
+    assert.equal(regenTracker.turns.length, 1, "重新生成应替换旧冻结轮次而非堆叠重复轮次");
+    assert.equal(regenTracker.activeTurn?.status, "live", "超过 60s 且 latestRespBusy=true 的重新生成必须开启全新 live 轮次");
+    assert.ok(!regenTracker.claimedProgressIds.has("p_old"), "替换旧轮次时应清理其旧 claimedProgressIds");
+    assert.ok(
+      regenTracker.activeTurn?.timeline.some((x) => x.id === "p_new") &&
+        !regenTracker.activeTurn?.timeline.some((x) => x.id === "p_old"),
+      "重新生成的轮次应仅包含新进度而非拼接旧进度"
+    );
+
+    // 2B) 编辑更早提问导致 respList.length 缩小时：忽略瞬态空 DOM；先裁剪再落盘
+    const trimStore = new Map();
+    const trimStorage = {
+      get: async (k) => (trimStore.has(k) ? JSON.parse(JSON.stringify(trimStore.get(k))) : null),
+      set: async (k, v) => {
+        trimStore.set(k, JSON.parse(JSON.stringify(v)));
+      },
+    };
+    const editTracker = new TurnProgressTracker({ finishDebounceMs: 0, storage: trimStorage });
+    await editTracker.ensureHydrated("/app/edit-chat");
+    editTracker.sync({
+      curPath: "/app/edit-chat",
+      responses: [mkResp("r0"), mkResp("r1"), mkResp("r2", true)],
+      userTurns: [mkUser("q0"), mkUser("q1"), mkUser("q2")],
+      generating: true,
+      progressUpdates: [{ id: "p_r2", sessionPath: "/app/edit-chat", summary: "t2 step", stage: "explore", createdAt: new Date(t0 + 200).toISOString() }],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: t0,
+    });
+    assert.equal(editTracker.activeTurn?.turnIndex, 2);
+    // 瞬态空 DOM（如切路由/虚拟列表卸载）绝不得清空整聊轮次
+    editTracker.sync({
+      curPath: "/app/edit-chat",
+      responses: [],
+      userTurns: [],
+      generating: false,
+      progressUpdates: [],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: t0 + 1000,
+    });
+    assert.equal(editTracker.turns.length, 1, "瞬态 responses=[] 不得清空已跟踪轮次");
+    // 真实编辑更早提问导致 3 -> 2 时，裁剪 turnIndex >= 2 且落盘数据不含被裁轮次
+    editTracker.sync({
+      curPath: "/app/edit-chat",
+      responses: [mkResp("r0"), mkResp("r1", true)],
+      userTurns: [mkUser("q0"), mkUser("q1 edited")],
+      generating: true,
+      progressUpdates: [],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: t0 + 2000,
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(
+      editTracker.turns.every((t) => t.turnIndex < 2),
+      "轮次缩减后应裁剪已被删除的后续轮次记录"
+    );
+    const savedEdit = trimStore.get("gemini_bridge_turn_progress_v1")?.chats?.["/app/edit-chat"]?.turns || [];
+    assert.ok(savedEdit.every((t) => t.turnIndex < 2), "裁剪后的持久化数据不得残留已被删除的轮次");
+
+    // 2C) 提前停止生成：仅当工具在 finalize 时仍活跃于 activeCalls（明确早停证据）才标 interrupted；
+    //     已退出 activeCalls 但 activities 尚未轮询回来的快速完成工具应收敛为 succeeded
+    const stopTracker = new TurnProgressTracker({ finishDebounceMs: 20, storage: null });
+    stopTracker.sync({
+      curPath: "/app/stop-chat",
+      responses: [mkResp("rs1", true)],
+      userTurns: [mkUser("run cmd")],
+      generating: true,
+      progressUpdates: [],
+      activeCalls: [
+        { id: "call_stop_active", sessionPath: "/app/stop-chat", action: "run_command", summary: "sleep 60", startedAt: new Date(t0 + 100).toISOString() },
+        { id: "call_fast_done", sessionPath: "/app/stop-chat", action: "read_file", summary: "a.txt", startedAt: new Date(t0 + 120).toISOString() },
+      ],
+      activities: [],
+      ownerNotes: [],
+      now: t0,
+    });
+    stopTracker.sync({
+      curPath: "/app/stop-chat",
+      responses: [mkResp("rs1", false)],
+      userTurns: [mkUser("run cmd")],
+      generating: false,
+      progressUpdates: [],
+      activeCalls: [],
+      activities: [],
+      ownerNotes: [],
+      now: t0 + 1000,
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    const fastDoneTool = stopTracker.turns[0]?.timeline.find((x) => x.id === "call_fast_done");
+    assert.equal(fastDoneTool?.status, "succeeded", "已退出 activeCalls 的快速完成工具不得被误标为 interrupted");
+    stopTracker.destroy();
+
+    const activeStopTracker = new TurnProgressTracker({ finishDebounceMs: 0, storage: null });
+    activeStopTracker.sync({
+      curPath: "/app/stop-active-chat",
+      responses: [mkResp("rs2", true)],
+      userTurns: [mkUser("run cmd")],
+      generating: true,
+      progressUpdates: [],
+      activeCalls: [{ id: "call_still_active", sessionPath: "/app/stop-active-chat", action: "run_command", summary: "sleep 60", startedAt: new Date(t0 + 100).toISOString() }],
+      activities: [],
+      ownerNotes: [],
+      now: t0,
+    });
+    activeStopTracker._finalizeTurn(
+      activeStopTracker.activeTurn,
+      {
+        curPath: "/app/stop-active-chat",
+        progressUpdates: [],
+        activeCalls: [{ id: "call_still_active", sessionPath: "/app/stop-active-chat", action: "run_command", summary: "sleep 60", startedAt: new Date(t0 + 100).toISOString() }],
+        activities: [],
+        ownerNotes: [],
+      },
+      t0 + 500
+    );
+    const interruptedTool = activeStopTracker.turns[0]?.timeline.find((x) => x.id === "call_still_active");
+    assert.equal(interruptedTool?.status, "interrupted", "轮次结束时仍活跃在 activeCalls 中的工具应标为 interrupted");
+    activeStopTracker.destroy();
+
+    // 3) [P1] 文件卡片节点复用：替换内容签名刷新卡片 + 复用于普通代码块时解除隐藏并移除旧卡片
+    const fcDoc = makeDoc();
+    globalThis.document = fcDoc;
+    globalThis.location.pathname = "/app/filecard-reuse-chat";
+    const fcResp = new MockElement("model-response");
+    const fcBlock = new MockElement("code-block");
+    const fcPre = new MockElement("pre");
+    const refA = "gbf_11111111111111111111111111111111";
+    const refB = "gbf_22222222222222222222222222222222";
+    const fcCode = new MockElement("code", {}, `GB_FILES_V1\n{"files":[{"label":"a.txt","fileRef":"${refA}"}]}`);
+    fcPre.append(fcCode);
+    fcBlock.append(fcPre);
+    fcResp.append(fcBlock);
+    fcDoc.body.children[0].append(fcResp);
+
+    const fcOv = mountGeminiBridgeOverlay({
+      transport: {
+        mode: "extension",
+        getDashboard: async () => ({
+          service: { state: "ready", version: "0.3.0", port: 47645 },
+          enforcement: "active",
+          capabilities: { fileCards: true },
+          projects: [{ id: "p1", path: "/workspace/p1", tasks: [], isDefault: true }],
+          connections: [{ id: "conn-1", label: "demo" }],
+          policies: [],
+          plugins: [],
+          pendingCount: 0,
+          activeCalls: [],
+        }),
+        listApprovals: async () => ({ items: [] }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+        resolveFileCard: async (fileRef) => ({ path: `/workspace/p1/${fileRef}.txt`, kind: "file" }),
+        revealFileCard: async () => ({ opened: true }),
+      },
+      shadowMode: "open",
+    });
+    await new Promise((r) => setTimeout(r, 40));
+    fcOv.rescanPaths();
+    await new Promise((r) => setTimeout(r, 40));
+    const firstCards = fcResp.querySelector('[data-gb-file-cards="1"]');
+    assert.ok(firstCards, "应渲染首组文件卡片");
+    const firstSig = firstCards.getAttribute("data-gb-file-cards-sig");
+    assert.ok(firstSig, "文件卡片容器应写入内容签名");
+    assert.equal(fcBlock.getAttribute("data-gb-file-cards-hidden"), "1");
+
+    // 复用同一 <code-block> 写入新的 GB_FILES_V1 内容
+    fcCode.textContent = `GB_FILES_V1\n{"files":[{"label":"b.txt","fileRef":"${refB}"}]}`;
+    fcOv.rescanPaths();
+    await new Promise((r) => setTimeout(r, 40));
+    const secondCards = fcResp.querySelector('[data-gb-file-cards="1"]');
+    assert.ok(secondCards, "复用节点更新文件块后应渲染新卡片");
+    assert.notEqual(secondCards.getAttribute("data-gb-file-cards-sig"), firstSig, "内容变更后应更新文件卡片签名");
+
+    // 复用同一 <code-block> 为普通代码块 -> 必须解除隐藏并移除旧卡片
+    fcCode.textContent = "console.log('normal code');";
+    fcOv.rescanPaths();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(fcBlock.getAttribute("data-gb-file-cards-hidden"), null, "复用为普通代码块时应移除隐藏标记");
+    assert.equal(fcResp.querySelector('[data-gb-file-cards="1"]'), null, "复用为普通代码块时应移除旧文件卡片容器");
+
+    // 复用同一 <code-block> 为失效/报错的 GB_FILES_V1 -> 同样清除隐藏标记和旧卡片
+    const refFail = "gbf_33333333333333333333333333333333";
+    fcCode.textContent = `GB_FILES_V1\n{"files":[{"label":"b.txt","fileRef":"${refB}"}]}`;
+    fcOv.rescanPaths();
+    await new Promise((r) => setTimeout(r, 30));
+    assert.ok(fcResp.querySelector('[data-gb-file-cards="1"]'), "重新渲染有效文件卡片");
+    fcOv.destroy();
+
+    const fcFailOv = mountGeminiBridgeOverlay({
+      transport: {
+        mode: "extension",
+        getDashboard: async () => ({
+          service: { state: "ready", version: "0.3.0", port: 47645 },
+          enforcement: "active",
+          capabilities: { fileCards: true },
+          projects: [{ id: "p1", path: "/workspace/p1", tasks: [], isDefault: true }],
+          connections: [{ id: "conn-1", label: "demo" }],
+          policies: [],
+          plugins: [],
+          pendingCount: 0,
+          activeCalls: [],
+        }),
+        listApprovals: async () => ({ items: [] }),
+        listActivity: async () => ({ items: [], nextCursor: null }),
+        resolveFileCard: async () => {
+          throw Object.assign(new Error("not found"), { code: "not_found" });
+        },
+        revealFileCard: async () => ({ opened: true }),
+      },
+      shadowMode: "open",
+    });
+    fcCode.textContent = `GB_FILES_V1\n{"files":[{"label":"missing.txt","fileRef":"${refFail}"}]}`;
+    await new Promise((r) => setTimeout(r, 40));
+    fcFailOv.rescanPaths();
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(fcBlock.getAttribute("data-gb-file-cards-hidden"), null, "resolveFileCard 报错时应清除旧隐藏标记");
+    assert.equal(fcResp.querySelector('[data-gb-file-cards="1"]'), null, "resolveFileCard 报错时应移除旧文件卡片容器");
+    fcFailOv.destroy();
+
+    // 4) [P2] api.js getDashboard: 单次 invalid_request 后遇到版本变化应恢复携带 chatPath
+    const origChrome = globalThis.chrome;
+    const origBrowser = globalThis.browser;
+    try {
+      globalThis.browser = undefined;
+      const calls = [];
+      let hostVersion = "0.2.0";
+      let failOnce = true;
+      globalThis.chrome = {
+        runtime: {
+          lastError: null,
+          sendNativeMessage: (_host, payload, cb) => {
+            calls.push(payload);
+            if (payload.op === "dashboard.get" && payload.chatPath && failOnce) {
+              failOnce = false;
+              cb({ v: 1, ok: false, error: { code: "invalid_request", message: "unknown field chatPath" } });
+              return;
+            }
+            cb({ v: 1, ok: true, data: { service: { version: hostVersion } } });
+          },
+        },
+      };
+      const api = await import("./src/api.js");
+      api.resetDashboardChatPathSupport();
+      await api.getDashboard("/app/c1");
+      assert.equal(calls.length, 2, "首次 invalid_request 应回退无 chatPath 调用");
+      await api.getDashboard("/app/c2");
+      assert.equal(calls[2].chatPath, undefined, "退避窗口内应暂不携带 chatPath");
+      hostVersion = "0.3.0";
+      await api.getDashboard("/app/c3"); // 检测到版本升级
+      await api.getDashboard("/app/c4");
+      assert.equal(calls[calls.length - 1].chatPath, "/app/c4", "检测到 host 版本变化后应恢复携带 chatPath");
+    } finally {
+      globalThis.chrome = origChrome;
+      globalThis.browser = origBrowser;
+    }
+  } finally {
+    globalThis.document = origDoc;
+    globalThis.location.pathname = origPath;
+  }
+}
+
+
 await import("./test_notifications.mjs");
 
-console.log("[test_frontend] ALL PASSED (gemini_dom_compat_audit + consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt + bg_completion_notify + drive_roots_switch + progress_updates + browser_connection_settings + issue76_issue70_regressions)");
+console.log("[test_frontend] ALL PASSED (gemini_dom_compat_audit + consent flat/nested/hijacked/gem-banner + strict policy summary + manifests + live overlay glow + command split button + stopCall + approvalId binding + compact home island + bidirectional shuttle & reload handoff + workspaceAdd/remove 0/1/many & overview & legacy fallback + connector one-click activation + auto-consent always-allow & path reveal + owner_notes + session_modes + session_projects + repo_update + activation_persistence + approved_status_meta + i18n_parity + file_cards_v1 + issue22_mention_filter + auto_all_skip_decouple + audit_p0_p1_p2_regressions + pair_connected_apps_guide + connector_readd_mcp_guide + context_invalidated_reload_prompt + bg_completion_notify + drive_roots_switch + progress_updates + browser_connection_settings + issue76_issue70_regressions + progress_filecards_send_scope)");

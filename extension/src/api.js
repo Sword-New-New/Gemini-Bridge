@@ -117,7 +117,15 @@ async function request(op, fields = {}) {
   return reply.data;
 }
 
-let supportsDashboardChatPath = true;
+const DASHBOARD_CHAT_PATH_RETRY_MS = 60_000;
+let dashboardChatPathRetryAt = 0;
+let lastFallbackServiceVersion = "";
+
+export function resetDashboardChatPathSupport() {
+  dashboardChatPathRetryAt = 0;
+  lastFallbackServiceVersion = "";
+}
+
 export async function getDashboard(options = null) {
   const chatPath =
     typeof options === "string"
@@ -125,15 +133,24 @@ export async function getDashboard(options = null) {
       : typeof options?.chatPath === "string"
         ? options.chatPath
         : "";
-  if (chatPath && supportsDashboardChatPath) {
+  if (chatPath && Date.now() >= dashboardChatPathRetryAt) {
     try {
-      return await request("dashboard.get", { chatPath });
+      const data = await request("dashboard.get", { chatPath });
+      dashboardChatPathRetryAt = 0;
+      lastFallbackServiceVersion = String(data?.service?.version || "");
+      return data;
     } catch (error) {
       if (error?.code !== "invalid_request") throw error;
-      supportsDashboardChatPath = false;
+      dashboardChatPathRetryAt = Date.now() + DASHBOARD_CHAT_PATH_RETRY_MS;
     }
   }
-  return request("dashboard.get");
+  const fallback = await request("dashboard.get");
+  const ver = String(fallback?.service?.version || "");
+  if (ver && lastFallbackServiceVersion && ver !== lastFallbackServiceVersion) {
+    dashboardChatPathRetryAt = 0;
+  }
+  if (ver) lastFallbackServiceVersion = ver;
+  return fallback;
 }
 
 export const saveProjectPolicy = (projectId, policy, revision) =>
